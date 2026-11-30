@@ -74,6 +74,8 @@ type Sources struct {
 	Repos []Repo      `yaml:"repos"`
 	// Cloudflare is the Cloudflare source (sources.cloudflare).
 	Cloudflare *Cloudflare `yaml:"cloudflare"`
+	// Vercel is the Vercel source (sources.vercel).
+	Vercel *Vercel `yaml:"vercel"`
 	// OldKubernetes is the earlier spelling of sources.k8s. It still
 	// loads, with a warning, and is moved to K8s.
 	OldKubernetes *Kubernetes `yaml:"kubernetes"`
@@ -107,6 +109,16 @@ type Cloudflare struct {
 	// APIToken is a Cloudflare API token with read permissions only (see
 	// the README for the list). Write a reference (${CLOUDFLARE_API_TOKEN}),
 	// not the value.
+	APIToken string `yaml:"api_token"`
+}
+
+// Vercel reads what an access token can see of Vercel: teams, projects,
+// the domains of each project, the repository it is linked to and the names
+// of its environment variables.
+type Vercel struct {
+	// APIToken is a Vercel access token. Vercel has no read-only tokens:
+	// scope it to one team (see the README). Write a reference
+	// (${VERCEL_TOKEN}), not the value.
 	APIToken string `yaml:"api_token"`
 }
 
@@ -153,6 +165,9 @@ func Load(path string) (*Config, error) {
 	// meant to be committed.
 	if n := lookupNode(&root, "sources", "cloudflare", "api_token"); n != nil && n.Value != "" && !varRef.MatchString(n.Value) {
 		warnings = append(warnings, "sources.cloudflare.api_token in brioly.yaml holds the token itself: keep the token in an environment variable (or ~/.brioly/credentials) and write api_token: ${CLOUDFLARE_API_TOKEN}")
+	}
+	if n := lookupNode(&root, "sources", "vercel", "api_token"); n != nil && n.Value != "" && !varRef.MatchString(n.Value) {
+		warnings = append(warnings, "sources.vercel.api_token in brioly.yaml holds the token itself: keep the token in an environment variable (or ~/.brioly/credentials) and write api_token: ${VERCEL_TOKEN}")
 	}
 	var missing []string
 	expandNode(&root, func(name string) string {
@@ -267,8 +282,15 @@ func (c *Config) validate() error {
 			return errors.New("brioly.yaml: sources.cloudflare.api_token is empty: write api_token: ${CLOUDFLARE_API_TOKEN} and set that variable to a read-only Cloudflare API token")
 		}
 	}
-	if c.Sources.AWS == nil && len(c.Sources.Repos) == 0 && (k == nil || k.Kubeconfig == "") && cf == nil {
-		return errors.New("brioly.yaml: no sources configured (sources.aws, sources.repos, sources.k8s.kubeconfig, or sources.cloudflare)")
+	vc := c.Sources.Vercel
+	if vc != nil {
+		vc.APIToken = strings.TrimSpace(vc.APIToken)
+		if vc.APIToken == "" {
+			return errors.New("brioly.yaml: sources.vercel.api_token is empty: write api_token: ${VERCEL_TOKEN} and set that variable to a Vercel access token scoped to one team")
+		}
+	}
+	if c.Sources.AWS == nil && len(c.Sources.Repos) == 0 && (k == nil || k.Kubeconfig == "") && cf == nil && vc == nil {
+		return errors.New("brioly.yaml: no sources configured (sources.aws, sources.repos, sources.k8s.kubeconfig, sources.cloudflare, or sources.vercel)")
 	}
 	if c.Sources.AWS != nil && len(c.Sources.AWS.Regions) == 0 {
 		return errors.New("brioly.yaml: sources.aws.regions must list at least one region")

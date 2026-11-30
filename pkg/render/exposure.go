@@ -224,6 +224,9 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	moreReach, buckets := moreExposure(g, rawByID, add, reach)
 	reachText.WriteString(moreReach)
 
+	// ---- Vercel ----
+	reachText.WriteString(vercelExposure(g, add, reach))
+
 	// ---- Data stores ----
 	var data strings.Builder
 	for _, d := range append(g.kind("aws.rds.cluster"), g.kind("aws.rds.instance")...) {
@@ -272,6 +275,13 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 			"a Cloudflare zone serves proxied host names without encryption, connects to their origins over plain HTTP, or is paused while records are set to go through its proxy"
 		cfLow = "; a Cloudflare zone that does not validate its origins' certificates"
 		cfNotCovered = "- Cloudflare beyond DNS records, proxy status and the zone's SSL mode: WAF, firewall and rate limiting rules, Access policies (a host name listed here may still ask visitors to sign in), page and transform rules, the workers.dev addresses of Workers, load balancer pools other than the default and fallback ones, and whether an origin only admits Cloudflare's address ranges.\n"
+	}
+
+	// And so for Vercel.
+	vercelLow, vercelNotCovered := "", ""
+	if hasVercel(raw) {
+		vercelLow = "; a Vercel project whose Vercel Authentication and password protection are both off, with no other protection reported on (Trusted IPs and Passport count only when the API reports them for the project: the finding says when it did not)"
+		vercelNotCovered = "- Vercel beyond the domains assigned to a project and the deployment protection the API reports for it: a kind of protection the API did not report, who may sign in through one that is on, links and secrets that bypass it, the firewall and its rules, rewrites and redirects in a project's own configuration, and whether a domain's DNS points at Vercel when that DNS was not scanned.\n"
 	}
 
 	// Likewise for S3, CloudFront, API Gateway and IAM roles: the rules and
@@ -329,7 +339,7 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	b.WriteString("How the level is decided:\n\n" +
 		"- **High**: a security group lets the whole internet reach every port, or a port of remote access, a database, a cache or cluster control; a database has a public address" + moreHigh + ".\n" +
 		"- **Medium**: a security group lets the whole internet reach another port that is not a web port; a Kubernetes API server answers any address; database storage is not encrypted" + cfMedium + moreMedium + ".\n" +
-		"- **Low**: web ports (80, 443) or ICMP open to the internet, which a public site needs; an open group that nothing is attached to; plain HTTP without a redirect; tasks with public addresses; NodePort Services; a database instance in one availability zone" + cfLow + moreLow + ".\n\n")
+		"- **Low**: web ports (80, 443) or ICMP open to the internet, which a public site needs; an open group that nothing is attached to; plain HTTP without a redirect; tasks with public addresses; NodePort Services; a database instance in one availability zone" + cfLow + moreLow + vercelLow + ".\n\n")
 
 	b.WriteString("## What the internet can reach\n\n")
 	if reachText.Len() == 0 && cfHosts == "" {
@@ -359,7 +369,7 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	b.WriteString("## Not covered\n\n" +
 		"brioly reads configuration, and only the parts listed in its documentation. This review says nothing about:\n\n" +
 		notIAM + notStorage + notFront +
-		cfNotCovered +
+		cfNotCovered + vercelNotCovered +
 		"- Inside a cluster: NetworkPolicies, RBAC, Secrets, what a pod is allowed to do.\n" +
 		"- The applications themselves: authentication, authorization, vulnerabilities in code or dependencies.\n" +
 		"- Other clouds, other accounts and other regions than the ones scanned.\n")

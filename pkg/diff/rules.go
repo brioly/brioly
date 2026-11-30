@@ -15,6 +15,7 @@ var significantKinds = map[string]bool{
 	"aws.cloudfront.distribution": true, "aws.apigateway.api": true, "aws.route53.hosted_zone": true,
 	"aws.dynamodb.table": true, "aws.elasticache.cache": true,
 	"cloudflare.zone": true, "cloudflare.worker": true, "cloudflare.pages_project": true, "cloudflare.tunnel": true, "cloudflare.load_balancer": true,
+	"vercel.project": true,
 }
 
 func isDevDependency(f facts.Fact) bool {

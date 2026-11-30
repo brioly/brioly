@@ -18,6 +18,7 @@ var diagramKinds = map[string]string{
 	"aws.rds.instance": "db", "aws.eks.cluster": "svc", "k8s.cluster": "svc",
 	"cloudflare.zone": "lb", "cloudflare.load_balancer": "lb", "cloudflare.tunnel": "lb",
 	"cloudflare.worker": "fn", "cloudflare.pages_project": "svc",
+	"vercel.project":              "svc",
 	"aws.cloudfront.distribution": "lb", "aws.apigateway.api": "lb", "aws.elasticache.cache": "db",
 	// Drawn only when a line reaches them (see flowKinds).
 	"aws.s3.bucket": "db", "aws.dynamodb.table": "db", "aws.sqs.queue": "svc", "aws.sns.topic": "svc",
@@ -43,6 +44,10 @@ func (g *graph) inFlow(id string) bool {
 // Cloudflare. It sorts before every VPC.
 const cloudflareArea = "\x00cloudflare"
 
+// vercelArea is the key of the diagram area that holds the projects hosted
+// on Vercel. It sorts after Cloudflare and before every VPC.
+const vercelArea = "\x00vercel"
+
 // SystemDiagram is the system diagram as data: the boxes and lines Diagram
 // draws, for a reader that draws the picture itself; the files the CLI
 // writes always show everything. The views brioly Cloud draws
@@ -61,14 +66,14 @@ type SystemDiagram struct {
 	Links []DiagramLink `json:"links"`
 }
 
-// DiagramArea is a VPC, Cloudflare, or, with an empty ID, what is outside
-// both.
+// DiagramArea is a VPC, Cloudflare, Vercel, or, with an empty ID, what is
+// outside all of them.
 type DiagramArea struct {
 	ID    string        `json:"id"`
 	Label string        `json:"label"`
 	Nodes []DiagramNode `json:"nodes"`
 
-	fact string // the VPC's fact ID; empty for Cloudflare and for what is outside both
+	fact string // the VPC's fact ID; empty for Cloudflare, for Vercel and for what is outside them
 }
 
 // DiagramNode is one resource. A cluster whose workloads are known has
@@ -268,6 +273,9 @@ func diagramOf(g *graph) *SystemDiagram {
 		if strings.HasPrefix(n.Kind, "cloudflare.") {
 			key = cloudflareArea
 		}
+		if strings.HasPrefix(n.Kind, "vercel.") {
+			key = vercelArea
+		}
 		if _, seen := byVPC[key]; !seen {
 			vpcIDs = append(vpcIDs, key)
 		}
@@ -287,6 +295,8 @@ func diagramOf(g *graph) *SystemDiagram {
 		case "":
 		case cloudflareArea:
 			area.ID, area.Label = nodeID(vpcID), "Cloudflare"
+		case vercelArea:
+			area.ID, area.Label = nodeID(vpcID), "Vercel"
 		default:
 			area.ID, area.Label, area.fact = nodeID(vpcID), "VPC "+label(displayName(g.byID[vpcID])), vpcID
 		}
@@ -359,6 +369,10 @@ func diagramOf(g *graph) *SystemDiagram {
 		if l.from == "internet" {
 			d.Internet = true
 		}
+		links = append(links, link(l))
+	}
+	for _, l := range vercelLinks(g, drawn) {
+		d.Internet = true
 		links = append(links, link(l))
 	}
 	moreLinks, events := awsLinks(g, drawn)
@@ -450,6 +464,8 @@ func shortKind(f facts.Fact) string {
 		return "Worker"
 	case "cloudflare.pages_project":
 		return "Pages"
+	case "vercel.project":
+		return strings.TrimSpace("Vercel " + strAttr(f, "framework"))
 	default:
 		return "EC2 " + strAttr(f, "instance_type")
 	}

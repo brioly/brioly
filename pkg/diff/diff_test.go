@@ -465,3 +465,58 @@ func TestBucketAndRoleSeverity(t *testing.T) {
 		t.Errorf("a new public bucket: %v", got)
 	}
 }
+
+// No rule rates a change to something on Vercel as high. A project that
+// appears or goes is a significant resource, like every other workload;
+// what changes about one is a plain structural change.
+func TestVercelChanges(t *testing.T) {
+	src := facts.Source{Connector: "vercel", Scope: "api.vercel.com", Region: "team_1"}
+	build := func(with bool, attrs map[string]any) *facts.Snapshot {
+		s := &facts.Snapshot{Coverage: []facts.Coverage{
+			{Connector: src.Connector, Scope: src.Scope, Kind: "vercel.team", Status: facts.CoverageComplete},
+			{Connector: src.Connector, Scope: src.Scope, Region: src.Region, Kind: "vercel.project", Status: facts.CoverageComplete},
+		}}
+		team := facts.NewObserved("vercel:team/team_1", "vercel.team", "acme", facts.Source{Connector: src.Connector, Scope: src.Scope}, facts.SourceRef{Type: facts.RefVercel, Value: "teams/acme"}, time.Now())
+		s.Facts = append(s.Facts, team)
+		if with {
+			f := facts.NewObserved("vercel:project/team_1/prj_1", "vercel.project", "web", src, facts.SourceRef{Type: facts.RefVercel, Value: "projects/web"}, time.Now())
+			f.Attributes = attrs
+			s.Facts = append(s.Facts, f)
+		}
+		if err := s.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(s)
+		var out facts.Snapshot
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return &out
+	}
+	before := map[string]any{"domains": []string{"www.example.com"}, "node_version": "20.x", "framework": "nextjs",
+		"deployment_protection": []string{"vercel_authentication:all"}, "repository": "acme/web", "git_provider": "github", "env_keys": []string{"A"}}
+	after := map[string]any{"domains": []string{"www.example.com", "admin.example.com"}, "node_version": "22.x", "framework": "vite",
+		"deployment_protection": []string{}, "repository": "acme/other", "git_provider": "github", "env_keys": []string{"A", "B"}}
+
+	const id = "vercel:project/team_1/prj_1"
+	r := Compare(build(true, before), build(true, after))
+	if e, ok := find(r, StructuralChanged, id); !ok || e.Severity != Low || e.RuleID != "structural" {
+		t.Errorf("a changed project: %+v", e)
+	}
+	if e, ok := find(r, DetailChanged, id); !ok || e.Severity != Info {
+		t.Errorf("a new variable name: %+v", e)
+	}
+	if e, ok := find(Compare(build(false, nil), build(true, after)), FactAdded, id); !ok || e.Severity != Medium || e.RuleID != "significant-resource" {
+		t.Errorf("a new project: %+v", e)
+	}
+	if e, ok := find(Compare(build(true, before), build(false, nil)), FactRemoved, id); !ok || e.Severity != Medium || e.RuleID != "significant-resource" {
+		t.Errorf("a deleted project: %+v", e)
+	}
+	for _, r := range []Result{r, Compare(build(false, nil), build(true, after)), Compare(build(true, before), build(false, nil))} {
+		for _, e := range r.Events {
+			if e.Severity == High {
+				t.Errorf("a change on Vercel is rated high: %+v", e)
+			}
+		}
+	}
+}

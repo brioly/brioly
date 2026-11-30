@@ -10,6 +10,7 @@ package components
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -42,6 +43,12 @@ const ProducerK8sServiceTag = "rule:k8s-service-tag"
 // runs in a cluster.
 const ProducerK8sManifestMatch = "rule:k8s-manifest-match"
 
+// ProducerGitLink marks built_from edges from a Vercel project to the
+// repository it is connected to. It is observed: the project's own
+// configuration names the repository by its full name on GitHub, and the
+// repository that was scanned has that name.
+const ProducerGitLink = "rule:git-link"
+
 // Rule reports whether producer is the name of one of this package's
 // rules. A snapshot that came from elsewhere can name any producer on an
 // edge; code that passes a producer on (to a model, see package enrich)
@@ -49,8 +56,8 @@ const ProducerK8sManifestMatch = "rule:k8s-manifest-match"
 func Rule(producer string) bool {
 	switch producer {
 	case ProducerNameMatch, ProducerK8sServiceTag, ProducerK8sManifestMatch,
-		ProducerHostMatch, ProducerIngressHost, ProducerServiceName,
-		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath:
+		ProducerHostMatch, ProducerIngressHost, ProducerServiceName, ProducerProjectDomain,
+		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath, ProducerGitLink:
 		return true
 	}
 	return false
@@ -68,6 +75,7 @@ var workloadKinds = map[string]bool{
 	"aws.ecs.service": true, "aws.lambda.function": true, "aws.autoscaling.group": true,
 	"aws.ec2.instance": true, "k8s.workload": true,
 	"cloudflare.worker": true, "cloudflare.pages_project": true,
+	"vercel.project": true,
 }
 
 // index is a lookup view of a snapshot.
@@ -421,10 +429,12 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 	// Repositories: linked to a workload when exactly one repository's name
 	// matches the workload's name or one of its image repositories.
 	repos := map[string][]string{} // short name -> repo fact IDs
+	var scanned []facts.Fact       // every repository
 	for _, f := range s.Facts {
 		if f.Kind == "code.repository" {
 			short := strings.ToLower(path.Base(f.Name))
 			repos[short] = append(repos[short], f.ID)
+			scanned = append(scanned, f)
 		}
 	}
 	linked := map[string]bool{}
@@ -437,8 +447,26 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 		link := func(r, producer string) {
 			c.Members = append(c.Members, r)
 			linked[r] = true
+			typ := facts.Inferred
+			if producer == ProducerGitLink {
+				typ = facts.Observed
+			}
 			s.Edges = append(s.Edges, facts.NewEdge(facts.EdgeBuiltFrom, c.Anchor, r,
-				facts.Derivation{Type: facts.Inferred, Evidence: []string{c.Anchor, r}, Producer: producer}, nil))
+				facts.Derivation{Type: typ, Evidence: []string{c.Anchor, r}, Producer: producer}, nil))
+		}
+		// A Vercel project says which repository it is connected to. When
+		// that repository was scanned, it is the project's code, whatever
+		// else has a similar name.
+		if r := gitLinked(ix.byID[c.Anchor], scanned); r != "" {
+			link(r, ProducerGitLink)
+			continue
+		}
+		// The repository a project states is also what a name may not
+		// contradict: a repository on GitHub that belongs to someone else
+		// is not it, whatever it is called.
+		stated := attrString(ix.byID[c.Anchor], "repository")
+		if ix.byID[c.Anchor].Kind != "vercel.project" {
+			stated = ""
 		}
 		// The repository whose workflow pushes the image this component
 		// alone runs is its code, whatever the two are called.
@@ -451,6 +479,9 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 		candidates := map[string]bool{}
 		for _, n := range workloadNames(ix, c) {
 			for _, r := range repos[n] {
+				if owner := githubOwner(ix.byID[r]); stated != "" && owner != "" && !strings.EqualFold(owner, path.Dir(stated)) {
+					continue
+				}
 				candidates[r] = true
 			}
 		}
@@ -521,10 +552,11 @@ func workloadNames(ix *index, c *facts.Component) []string {
 	for _, m := range c.Members {
 		f := ix.byID[m]
 		switch f.Kind {
-		case "aws.ecs.service", "aws.lambda.function", "k8s.workload", "cloudflare.worker", "cloudflare.pages_project":
+		case "aws.ecs.service", "aws.lambda.function", "k8s.workload", "cloudflare.worker", "cloudflare.pages_project", "vercel.project":
 			names[strings.ToLower(f.Name)] = true
 		}
-		// A Pages project names the repository it is built from.
+		// A Pages project names the repository it is built from, and so
+		// does a Vercel project.
 		if repo, _ := f.Attributes["repository"].(string); repo != "" {
 			names[strings.ToLower(path.Base(repo))] = true
 		}
@@ -548,6 +580,105 @@ func workloadNames(ix *index, c *facts.Component) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// githubRemote matches the address of a repository on GitHub as the remote
+// of a checkout has it.
+var githubRemote = regexp.MustCompile(`^(?:https://|http://|ssh://git@|git://|git@)(?:www\.)?github\.com[:/]([^/:@\s]+)/([^/\s]+?)(?:\.git)?/?$`)
+
+// onGitHub returns the name ("owner/name") of the repository on GitHub a
+// scanned repository is a copy of: what its remote says. The repository's
+// ID is not asked: a name given to it in brioly.yaml replaces the name in
+// the ID, and is whatever its user chose. Empty when the scan knows no
+// GitHub remote for it.
+func onGitHub(repo facts.Fact) string {
+	if repo.Kind != "code.repository" || repo.Ref.Type != facts.RefURL {
+		return ""
+	}
+	if m := githubRemote.FindStringSubmatch(repo.Ref.Value); m != nil {
+		return m[1] + "/" + m[2]
+	}
+	return ""
+}
+
+// githubOwner returns the account on GitHub a scanned repository belongs
+// to: by its remote, or else by its ID ("gh:owner/name"). Empty for a
+// repository that is not known to be on GitHub.
+func githubOwner(repo facts.Fact) string {
+	if name := onGitHub(repo); name != "" {
+		return path.Dir(name)
+	}
+	if rest, ok := strings.CutPrefix(repo.ID, "gh:"); ok {
+		owner, _, _ := strings.Cut(rest, "/")
+		return owner
+	}
+	return ""
+}
+
+// scannedDir returns which directory of its repository on GitHub a scanned
+// repository covers ("" for all of it), and whether that is known.
+//
+//   - A directory of a checkout scanned by itself has it after "//" in its ID.
+//   - A scan under a name of the user's choosing has that name for an ID,
+//     whatever part of the checkout it covers; the collector records the
+//     directory apart (checkout_dir, "." for all of it).
+//   - Otherwise the ID is the repository's own name on GitHub, and the scan
+//     is of all of it.
+//
+// A scan under another name that says nothing of its directory (made before
+// the directory was recorded) could be any part of the repository: it is
+// not known, and nothing is concluded from it.
+func scannedDir(repo facts.Fact, github string) (dir string, known bool) {
+	if _, sub, ok := strings.Cut(repo.ID, "//"); ok {
+		return sub, sub != ""
+	}
+	if v, ok := repo.Volatile["checkout_dir"].(string); ok {
+		if v == "." {
+			return "", true
+		}
+		return v, v != ""
+	}
+	return "", strings.EqualFold(repo.ID, facts.RepoID(path.Dir(github), path.Base(github)))
+}
+
+// gitLinked returns the scanned repository a Vercel project is connected
+// to, or "". The project names the repository as GitHub does ("acme/web"),
+// and the remote of a scanned repository says which repository on GitHub it
+// is. The link is to the scan of what the project is built from: of the
+// directory the project names when that directory was scanned by itself,
+// otherwise of the whole repository. A scan of another directory, or of a
+// part that is not known, is never linked and never stands in the way.
+// Names on GitHub do not differ by case alone; paths inside a repository
+// do. When two scans fit, neither is linked.
+func gitLinked(project facts.Fact, scanned []facts.Fact) string {
+	if project.Kind != "vercel.project" || attrString(project, "git_provider") != "github" {
+		return ""
+	}
+	repo, root := attrString(project, "repository"), attrString(project, "root_directory")
+	if repo == "" {
+		return ""
+	}
+	var whole, directory []string
+	for _, r := range scanned {
+		github := onGitHub(r)
+		if !strings.EqualFold(github, repo) {
+			continue
+		}
+		switch dir, known := scannedDir(r, github); {
+		case !known:
+		case dir == "":
+			whole = append(whole, r.ID)
+		case dir == root:
+			directory = append(directory, r.ID)
+		}
+	}
+	switch {
+	case len(directory) == 1:
+		return directory[0]
+	case len(directory) == 0 && len(whole) == 1:
+		return whole[0]
+	}
+	return ""
 }
 
 func stringList(v any) []string {

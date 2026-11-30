@@ -110,6 +110,9 @@ func TestFindRatesVersionsAsOfTheScan(t *testing.T) {
 		fact("next", "code.dependency", "next", map[string]any{"ecosystem": "npm", "major": "14", "dev": false}, nil),
 		fact("jest", "code.dependency", "jest", map[string]any{"ecosystem": "npm", "major": "29", "dev": true}, nil),
 		fact("lodash", "code.dependency", "lodash", map[string]any{"ecosystem": "npm", "major": "4", "dev": false}, nil),
+		fact("vercel22", "vercel.project", "web", map[string]any{"node_version": "22.x", "framework": "nextjs"}, nil),
+		fact("vercel16", "vercel.project", "old", map[string]any{"node_version": "16.x"}, nil),
+		fact("vercel-unread", "vercel.project", "bare", map[string]any{"framework": "nextjs"}, nil),
 	}}
 	at := time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)
 	got := map[string]Item{}
@@ -121,6 +124,7 @@ func TestFindRatesVersionsAsOfTheScan(t *testing.T) {
 	for id, want := range map[string]string{
 		"eks-old": Ended, "next": Ended, "eks-new": EndsSoon, "mysql80": Supported, "aurora": Supported, "pg": Supported, "fn": Supported,
 		"docker": NoEndDate, "eks-odd": Unknown, "mysql84": Unknown, "oracle": Unknown, "own": Unknown, "untagged": Unknown,
+		"vercel22": NoEndDate, "vercel16": Unknown,
 	} {
 		if got[id].State != want {
 			t.Errorf("%s: %s, want %s (%+v)", id, got[id].State, want, got[id])
@@ -128,13 +132,19 @@ func TestFindRatesVersionsAsOfTheScan(t *testing.T) {
 	}
 	// Things without a version, members of a cluster, dev and unknown
 	// dependencies are not listed.
-	for _, id := range []string{"fn-image", "member", "scratch", "staged", "jest", "lodash"} {
+	for _, id := range []string{"fn-image", "member", "scratch", "staged", "jest", "lodash", "vercel-unread"} {
 		if _, ok := got[id]; ok {
 			t.Errorf("%s is listed: %+v", id, got[id])
 		}
 	}
 	if got["docker"].Version != "node:22.11.0" || got["docker"].Cycle != "22" || got["eks-new"].Extended != "2031-03-01" || got["mysql80"].EOL != "2030-07-31" || got["aurora"].Cycle != "3" || got["oracle"].Product != "" {
 		t.Errorf("details: %+v %+v %+v %+v", got["eks-new"], got["mysql80"], got["aurora"], got["oracle"])
+	}
+	// A Vercel project's Node.js line is looked up as Node.js; a line the
+	// table does not have is not known, and the framework, which Vercel
+	// gives no version of, is not listed at all.
+	if v := got["vercel22"]; v.What != "Vercel project" || v.Version != "Node.js 22.x" || v.Cycle != "22" || v.Product != "Node.js" || got["vercel16"].Product != "Node.js" || got["vercel16"].Cycle != "" {
+		t.Errorf("vercel: %+v %+v", v, got["vercel16"])
 	}
 	// What ended comes first, then what ends soon.
 	if len(order) < 3 || got[order[0]].State != Ended || got[order[1]].State != Ended || order[2] != "eks-new" {

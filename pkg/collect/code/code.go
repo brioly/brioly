@@ -102,10 +102,24 @@ func Collect(opts Options) (collect.Result, error) {
 	id := facts.RepoID(owner, name)
 	// A path below the top of a git checkout (a monorepo package) shares the
 	// checkout's remote; tell such paths apart by their subdirectory.
+	// checkoutDir is which part of the checkout a scan under a name covers
+	// ("." for all of it): the name replaces the ID, the directory with it,
+	// so the directory is recorded apart (see the repository fact below).
+	checkoutDir := ""
 	if useGit {
-		if sub := subdirOfCheckout(root); sub != "" {
+		sub := subdirOfCheckout(root)
+		if sub != "" {
 			id += "//" + sub
 			name += "/" + sub
+		}
+		// Only for a checkout of a repository on GitHub: that is where the
+		// directory decides whether a scan is the repository something
+		// else names.
+		if opts.Name != "" && owner != "" {
+			checkoutDir = "."
+			if sub != "" {
+				checkoutDir = sub
+			}
 		}
 	}
 	if opts.Name != "" {
@@ -178,6 +192,16 @@ func Collect(opts Options) (collect.Result, error) {
 	}
 	if branch := branchOf(root, useGit); branch != "" {
 		repoFact.Volatile = map[string]any{"checked_out_branch": branch}
+	}
+	// Kept in the tier that is in no hash and no document, so that
+	// recording it changes neither for a repository that was scanned
+	// before. Only a scan under a name has it: without a name the ID says
+	// which directory it is.
+	if checkoutDir != "" {
+		if repoFact.Volatile == nil {
+			repoFact.Volatile = map[string]any{}
+		}
+		repoFact.Volatile["checkout_dir"] = checkoutDir
 	}
 	r.res.Facts = append(r.res.Facts, repoFact)
 

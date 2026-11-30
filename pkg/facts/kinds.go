@@ -223,7 +223,13 @@ var Kinds = map[string]Kind{
 	},
 
 	// ---- Code ----
-	"code.repository": {Structural: []string{"primary_language"}, Detail: []string{"languages"}, Volatile: []string{"checked_out_branch"}, Anchor: true},
+	// checkout_dir is set for a checkout scanned under a name of the user's
+	// choosing (name: in brioly.yaml): the directory of the checkout the
+	// scan covers, "." for all of it. The name replaces the repository's ID,
+	// which otherwise says so. It is not live state; it is in this tier
+	// because the tier is in no hash and no document, so that recording it
+	// changed neither for repositories scanned before it was recorded.
+	"code.repository": {Structural: []string{"primary_language"}, Detail: []string{"languages"}, Volatile: []string{"checked_out_branch", "checkout_dir"}, Anchor: true},
 	"code.dependency": {Structural: []string{"ecosystem", "major", "dev", "manifest"}, Detail: []string{"version_constraint"}},
 	"code.framework":  {Structural: []string{"detected_from"}},
 	// final_base_image_version is the version the final image's tag starts
@@ -329,6 +335,52 @@ var Kinds = map[string]Kind{
 		Anchor:     true,
 	},
 	"cloudflare.lb_pool": {Structural: []string{"enabled", "origins"}},
+
+	// ---- Vercel ----
+	// Read from the Vercel API (connector "vercel"). Nothing about a
+	// deployment is kept at all: no deployment IDs or addresses, commits,
+	// build times or states. The value of an environment variable is never
+	// kept, in any form: only its name.
+	"vercel.team": {Detail: []string{"team_name"}},
+	"vercel.project": {
+		// domains are the verified host names assigned to the project for
+		// production at Vercel, the project's vercel.app address among them.
+		// That a name is assigned says Vercel answers for it when a request
+		// arrives there; whether the name's DNS points at Vercel is not
+		// something this list knows. redirects are those of them that only
+		// redirect ("example.com -> www.example.com"). branch_domains are
+		// the verified host names tied to a Git branch or to a custom
+		// environment ("staging.example.com (branch staging)"). The three
+		// are absent when the project's domains were not read.
+		//
+		// repository is the repository the project is connected to, as its
+		// Git provider names it ("acme/web"); git_provider says which
+		// provider. root_directory is the directory of that repository the
+		// project is built from, absent for the repository's root.
+		//
+		// deployment_protection has one entry for every kind of protection
+		// the API's answer reports, as "kind:scope": the scope is Vercel's
+		// own word for the deployments it covers, or "off"
+		// ("vercel_authentication:all_except_custom_domains",
+		// "password:off"). The kinds are vercel_authentication, password,
+		// trusted_ips and passport. The API does not report every kind in
+		// every answer: a kind without an entry is not known, which is not
+		// "off". Absent when the answer reports none.
+		//
+		// unread names the parts Vercel refused or brioly did not read for
+		// this project alone (see "unread" above).
+		Structural: []string{"domains", "redirects", "branch_domains", "repository", "git_provider", "production_branch", "root_directory",
+			"framework", "node_version", "deployment_protection", "unread"},
+		// env_keys are the names of the environment variables set for
+		// production; preview_env_keys and development_env_keys those of the
+		// other two targets; custom_env_keys those the API says are set for
+		// a custom environment, whatever else they are set for. A variable
+		// that is set for none of these is in none of the lists. When the
+		// answer gives a variable's targets in a form that cannot be read,
+		// unread says that the targets of some variables are not known.
+		Detail: []string{"unverified_domains", "function_regions", "env_keys", "preview_env_keys", "development_env_keys", "custom_env_keys"},
+		Anchor: true,
+	},
 }
 
 // DefaultLabelAllow lists the tag keys kept as labels (structural) by

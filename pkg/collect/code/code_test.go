@@ -464,3 +464,75 @@ func TestWhatIsFoundInARepositoryCarriesItsID(t *testing.T) {
 		}
 	}
 }
+
+// A scan under a name has the name in the repository's ID, and with it
+// loses the directory of the checkout the ID otherwise shows. The directory
+// is recorded apart, in the tier that is in no hash and no document, so
+// that nothing about a repository scanned without a name changes, and
+// nothing that is hashed changes for one scanned with a name.
+func TestANamedScanRecordsItsDirectory(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	root := filepath.Join(t.TempDir(), "platform")
+	docs := filepath.Join(root, "apps", "docs")
+	if err := os.MkdirAll(docs, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "--quiet", root}, {"-C", root, "remote", "add", "origin", "https://github.com/acme/platform.git"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	for _, file := range []string{filepath.Join(root, "go.mod"), filepath.Join(docs, "package.json")} {
+		if err := os.WriteFile(file, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repoOf := func(o Options) facts.Fact {
+		t.Helper()
+		res, err := Collect(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range res.Facts {
+			if f.Kind == "code.repository" {
+				if u := facts.Undeclared(f); len(u) > 0 {
+					t.Errorf("%s sets attributes its kind does not declare: %v", f.ID, u)
+				}
+				return f
+			}
+		}
+		t.Fatal("no repository fact")
+		return facts.Fact{}
+	}
+	for _, tc := range []struct {
+		opts    Options
+		id, dir string
+	}{
+		{Options{Path: root}, "gh:acme/platform", ""},
+		{Options{Path: docs}, "gh:acme/platform//apps/docs", ""},
+		{Options{Path: root, Name: "site"}, "gh:acme/site", "."},
+		{Options{Path: docs, Name: "docs"}, "gh:acme/docs", "apps/docs"},
+		{Options{Path: docs, Name: "platform"}, "gh:acme/platform", "apps/docs"},
+	} {
+		f := repoOf(tc.opts)
+		dir, _ := f.Volatile["checkout_dir"].(string)
+		if f.ID != tc.id || dir != tc.dir {
+			t.Errorf("%+v: ID %q, checkout_dir %q; want %q and %q", tc.opts, f.ID, dir, tc.id, tc.dir)
+		}
+		if !strings.Contains(f.Ref.Value, "github.com/acme/platform") {
+			t.Errorf("%+v: the remote is %q", tc.opts, f.Ref.Value)
+		}
+		for _, m := range []map[string]any{f.Attributes, f.Details} {
+			if _, hashed := m["checkout_dir"]; hashed {
+				t.Errorf("%+v: the directory is in a tier that is hashed", tc.opts)
+			}
+		}
+	}
+	// A copy whose owner the caller names is the whole repository, and has
+	// nothing to record.
+	if f := repoOf(Options{Path: root, Name: "platform", Owner: "acme"}); len(f.Volatile) != 0 || f.ID != "gh:acme/platform" {
+		t.Errorf("a copy named by the caller: ID %q, volatile %v", f.ID, f.Volatile)
+	}
+}

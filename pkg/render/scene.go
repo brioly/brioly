@@ -200,6 +200,8 @@ func (b *sceneBuilder) area(a DiagramArea, keep func(id string) bool) *sceneNode
 	case a.fact != "":
 		vpc := b.g.byID[a.fact]
 		box.name, box.stale = "VPC "+rawName(vpc), vpc.Stale
+	case a.ID == nodeID(vercelArea):
+		box.name = "Vercel"
 	}
 	box.id = b.unique(box.id)
 	for _, dn := range a.Nodes {
@@ -223,7 +225,8 @@ func (b *sceneBuilder) area(a DiagramArea, keep func(id string) bool) *sceneNode
 }
 
 // areas puts a diagram's areas into the two columns every view has:
-// Cloudflare in front, then the VPCs with what is outside a VPC last.
+// Cloudflare in front, then Vercel and the VPCs with what is outside them
+// last.
 func (b *sceneBuilder) areas(d *SystemDiagram, keep func(id string) bool) (edge, rest []*sceneNode) {
 	var outside *sceneNode
 	for _, a := range d.Areas {

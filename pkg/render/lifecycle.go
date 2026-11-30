@@ -87,9 +87,16 @@ func Lifecycle(g *graph, raw *facts.Snapshot, data *lifecycle.Table) string {
 		}
 		b.WriteString("\n")
 	}
+	// Said only of a snapshot that has Vercel projects: one without them
+	// renders as it always did.
+	vercel := ""
+	if len(g.kind("vercel.project")) > 0 {
+		vercel = "- When Vercel itself stops running a Node.js version: the dates listed for a Vercel project are those of Node.js. The version of a project's framework, which Vercel does not report.\n"
+	}
 	b.WriteString("## Not covered\n\n" +
 		"- Versions brioly does not collect: operating systems of EC2 instances and nodes, language versions that are not visible in a base image, and libraries other than a few frameworks.\n" +
 		"- A base image without a version in its tag (`node:latest`, a digest only) and images that are not official images.\n" +
+		vercel +
 		"- Whether a supported version has the latest patches.\n")
 	return b.String()
 }

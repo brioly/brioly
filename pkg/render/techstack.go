@@ -107,6 +107,7 @@ var serviceNames = map[string]string{
 	"aws.elasticache.cache": "ElastiCache",
 	"cloudflare.zone":       "Cloudflare DNS and proxy", "cloudflare.worker": "Cloudflare Workers", "cloudflare.pages_project": "Cloudflare Pages",
 	"cloudflare.tunnel": "Cloudflare Tunnel", "cloudflare.load_balancer": "Cloudflare Load Balancing",
+	"vercel.project": "Vercel",
 }
 
 func cloudSummary(g *graph) string {
@@ -148,6 +149,26 @@ func cloudSummary(g *graph) string {
 			b.WriteString("\n")
 		}
 		fmt.Fprintf(&b, "- Cache engines: %s\n", strings.Join(sortedSet(caches), ", "))
+	}
+	// What Vercel projects are built with, as each project is configured.
+	frameworks, nodes := map[string]bool{}, map[string]bool{}
+	for _, f := range g.kind("vercel.project") {
+		frameworks[strAttr(f, "framework")] = true
+		nodes[strAttr(f, "node_version")] = true
+	}
+	said := len(engines)+len(runtimes)+len(caches) > 0
+	for _, line := range []struct {
+		what   string
+		values []string
+	}{{"Frameworks of Vercel projects", sortedSet(frameworks)}, {"Node.js versions of Vercel projects", sortedSet(nodes)}} {
+		if len(line.values) == 0 {
+			continue
+		}
+		if !said {
+			b.WriteString("\n")
+			said = true
+		}
+		fmt.Fprintf(&b, "- %s: %s\n", line.what, strings.Join(line.values, ", "))
 	}
 	return b.String()
 }

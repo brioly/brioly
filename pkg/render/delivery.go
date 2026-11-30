@@ -73,6 +73,8 @@ func resourceKind(f facts.Fact) string {
 		return "Cloudflare Worker"
 	case "cloudflare.pages_project":
 		return "Cloudflare Pages project"
+	case "vercel.project":
+		return "Vercel project"
 	case "k8s.workload":
 		kind := strAttr(f, "workload_kind")
 		if live(f) {
@@ -105,6 +107,8 @@ func inferredBy(t, linked facts.Fact) string {
 		return "Inferred: matched by " + by + "; the workflow does not say which cluster."
 	case "cloudflare_worker", "cloudflare_pages_project":
 		return "Inferred: matched by name; the workflow does not state the Cloudflare account."
+	case "vercel":
+		return "Inferred: the workflow does not name the project; this is the Vercel project connected to the workflow's repository."
 	}
 	return "Inferred: matched by name."
 }
@@ -242,6 +246,9 @@ func writeDelivery(b *strings.Builder, g *graph) {
 		t := d.target
 		st := statuses[t.ID]
 		why := "nothing of that name was read: it may be in an account, region or cluster that is not scanned"
+		if strAttr(t, "target_type") == "vercel" {
+			why = "no Vercel project that was read is connected to this repository on GitHub"
+		}
 		switch st.State {
 		case components.DeployUndetermined:
 			var names []string
