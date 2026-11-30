@@ -229,11 +229,17 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 				return
 			}
 			w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":"TOKEN"}}`))
-		case "/repeats-and-ends": // the same page again, this time saying it is the last
-			if q.Get("from") == "" {
-				w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":"TOKEN"}}`))
+		case "/inclusive": // the last page starts with the item the page before ended with
+			if q.Get("until") == "" {
+				w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":5,"prev":null}}`))
 			} else {
-				w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":null}}`))
+				w.Write([]byte(`{"teams":[{"id":"b"},{"id":"c"}],"pagination":{"count":2,"next":null,"prev":5}}`))
+			}
+		case "/boundary": // a last page that holds nothing but that item
+			if q.Get("until") == "" {
+				w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":5,"prev":null}}`))
+			} else {
+				w.Write([]byte(`{"teams":[{"id":"b"}],"pagination":{"count":1,"next":null,"prev":5}}`))
 			}
 		case "/refuses-token": // the next page is not accepted
 			if q.Get("from") != "" {
@@ -279,16 +285,18 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 	read := func(path string, max int) ([]team, error) {
 		return list(context.Background(), c, path, path, "teams", max, func(t team) string { return t.ID })
 	}
-	for path, want := range map[string]int{"/times": 3, "/tokens": 2, "/exact": 1, "/whole": 2, "/null": 0, "/small": 2} {
+	// A last page that repeats the item the page before ended with is the
+	// end of the list, every time: the API said there is no next page.
+	for path, want := range map[string]int{"/times": 3, "/tokens": 2, "/exact": 1, "/inclusive": 3, "/boundary": 2, "/whole": 2, "/null": 0, "/small": 2} {
 		items, err := read(path, 10)
 		if err != nil || len(items) != want {
 			t.Errorf("%s: %d items, err %v; want %d", path, len(items), err, want)
 		}
 	}
-	// None of these is ever a list that was read: a page that repeats, with
-	// or without a next page, a next page that is not accepted, and answers
-	// that are not the list.
-	for _, path := range []string{"/same", "/repeats", "/repeats-and-ends", "/refuses-token", "/odd", "/other", "/text"} {
+	// None of these is ever a list that was read: a page that brings
+	// nothing new and names a next page, a next page that is not accepted,
+	// and answers that are not the list.
+	for _, path := range []string{"/same", "/repeats", "/refuses-token", "/odd", "/other", "/text"} {
 		items, err := read(path, 10)
 		if err == nil || items != nil || stable(err) || isLimit(err) {
 			t.Errorf("%s: %d items, err %v; want no items and a failure that may pass", path, len(items), err)
@@ -486,7 +494,7 @@ func TestWhatIsDecodedHasNoPlaceForAValue(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprintf("%+v", v); got != "{Key:API_KEY Target:{list:[production] known:true} CustomEnvironmentIDs:[]}" {
+	if got := fmt.Sprintf("%+v", v); got != "{Key:API_KEY Target:{list:[production] unreadable:false} CustomEnvironmentIDs:[]}" {
 		t.Errorf("an environment variable decodes to %s", got)
 	}
 	var l link

@@ -384,10 +384,10 @@ func parseCursor(next json.RawMessage) (cursor, bool) {
 // error returns no items.
 //
 // A time goes back to the API as "until", a continuation token as "from",
-// which is where the API documents each. A page that follows another and
-// holds only what was already read is an error: the list is not moving
-// forward, and what was read of it is never taken for the whole. So is a
-// next page after one that brought nothing new.
+// which is where the API documents each, and nothing else is tried. A page
+// that brings nothing new and names a next page is an error: the list is
+// not moving forward, and what was read of it is never taken for the whole.
+// A page without a next page is the end of the list, whatever it holds.
 //
 // The page size: should the API not accept the one asked for on the first
 // request of a list (it documents the most it gives for some lists only),
@@ -435,7 +435,7 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 		if err != nil {
 			return nil, err
 		}
-		fresh, named := 0, 0
+		fresh := 0
 		for _, it := range p.items {
 			k := id(it)
 			if k == "" {
@@ -444,7 +444,6 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 				all = append(all, it)
 				continue
 			}
-			named++
 			if seen[k] {
 				continue
 			}
@@ -452,18 +451,17 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 			fresh++
 			all = append(all, it)
 		}
-		// A page after the first that holds only what was already read: the
-		// list did not move forward, whatever the page says comes next.
-		if cur != nil && named > 0 && fresh == 0 {
-			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
-		}
 		if len(all) > max {
 			return all[:max], errLimit(key, max)
 		}
+		// No next page: the API says the list ends here. That holds for a
+		// last page that repeats what the page before ended with, too (a
+		// boundary that is included on both sides).
 		if p.next == nil {
 			return all, nil
 		}
-		// A next page after one that brought nothing new.
+		// A next page after one that brought nothing new: the list is not
+		// moving forward.
 		if fresh == 0 {
 			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
 		}

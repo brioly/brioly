@@ -391,7 +391,13 @@ func TestTeamsRefused(t *testing.T) {
 	if c := cov["|vercel.team"]; c.Status != facts.CoverageDenied || !strings.Contains(c.Detail, "GET /v2/teams: 403 Forbidden") {
 		t.Errorf("teams: %+v, want denied with the request and the answer", c)
 	}
-	if cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || len(s.Coverage) != 2 {
+	// The team the answer shows is read in full. The others were not looked
+	// at: an entry for every team says so, so that what an earlier scan saw
+	// in them is kept.
+	if c := cov["*|vercel.project"]; c.Status != facts.CoverageDenied || !strings.HasPrefix(c.Detail, "the teams could not be listed, so other teams were not read: ") {
+		t.Errorf("the other teams: %+v", c)
+	}
+	if cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || len(s.Coverage) != 3 {
 		t.Errorf("coverage = %+v", s.Coverage)
 	}
 	if n := len(s.FactsOfKind("vercel.project")); n != 3 || len(s.FactsOfKind("vercel.team")) != 0 || len(s.Edges) != 0 {
@@ -418,8 +424,10 @@ func TestTeamsRefused(t *testing.T) {
 	if !removed {
 		t.Error("a deleted project was not reported")
 	}
-	// Going from the token for the whole account to this one: the team
-	// facts are kept as not read, and nothing of the team it reads changes.
+	// Going from the token for the whole account to this one: nothing is
+	// reported as removed. The teams, and the other team with its project,
+	// are kept and marked as not read; the team this token reads is as it
+	// was.
 	for _, e := range diff.Compare(whole, s).Events {
 		if e.Type != diff.CoverageChanged {
 			t.Errorf("event after the teams were refused: %+v", e)
@@ -429,8 +437,13 @@ func TestTeamsRefused(t *testing.T) {
 	if err := s.Finalize(); err != nil {
 		t.Fatal(err)
 	}
-	if byID(t, s, vercel.TeamID(teamAcme)).Stale != facts.StaleNotRead || byID(t, s, webID).Stale != "" {
-		t.Errorf("team %q, web %q", byID(t, s, vercel.TeamID(teamAcme)).Stale, byID(t, s, webID).Stale)
+	for _, id := range []string{vercel.TeamID(teamAcme), vercel.TeamID(teamLabs), playID} {
+		if byID(t, s, id).Stale != facts.StaleNotRead {
+			t.Errorf("%s is %q, want kept and marked not read", id, byID(t, s, id).Stale)
+		}
+	}
+	if byID(t, s, webID).Stale != "" || len(s.Facts) != len(whole.Facts) {
+		t.Errorf("web %q; %d facts of %d", byID(t, s, webID).Stale, len(s.Facts), len(whole.Facts))
 	}
 }
 
@@ -444,7 +457,7 @@ func TestProjectScopedToken(t *testing.T) {
 	f := &fake{projectToken: true}
 	s := finalized(t, collectFrom(t, f))
 	cov := coverage(s)
-	if cov["|vercel.team"].Status != facts.CoverageDenied || cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || len(s.Coverage) != 2 {
+	if cov["|vercel.team"].Status != facts.CoverageDenied || cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || cov["*|vercel.project"].Status != facts.CoverageDenied || len(s.Coverage) != 3 {
 		t.Errorf("coverage = %+v", s.Coverage)
 	}
 	web := byID(t, s, webID)
@@ -760,20 +773,31 @@ func TestUnreadPartsAreCarriedForward(t *testing.T) {
 	}
 }
 
-// A team the token no longer lists is not known to be gone, and neither is
-// what was in it: the diff says the place was not read.
+// A team that a list of teams which was read no longer has: the team is
+// reported as removed (the list is what says which teams there are). Its
+// projects are neither known to be there nor to be gone: they are not
+// reported as removed, the diff says their place was not listed, and they
+// are no longer in the snapshot. This is what the README says of it.
 func TestATeamThatIsNoLongerListed(t *testing.T) {
 	prev := finalized(t, collectFrom(t, &fake{}))
 	cur := finalized(t, collectFrom(t, &fake{change: func(d *data) { d.teams = d.teams[:1] }}))
-	lost := false
+	lost, team := false, false
 	for _, e := range diff.Compare(prev, cur).Events {
 		if e.Type == diff.FactRemoved && e.Subject == playID {
-			t.Errorf("a project of a team that is no longer listed is reported as deleted")
+			t.Errorf("a project of a team that is no longer listed is reported as removed")
 		}
 		lost = lost || e.RuleID == "coverage-lost" && strings.Contains(e.Subject, teamLabs)
+		team = team || e.Type == diff.FactRemoved && e.Subject == vercel.TeamID(teamLabs) && e.Severity == diff.Low
 	}
 	if !lost {
-		t.Error("the diff does not say that the team was not read")
+		t.Error("the diff does not say that the team's projects were not listed")
+	}
+	if !team {
+		t.Error("the team is not reported as removed, with low severity")
+	}
+	cur.CarryForward(prev)
+	if _, kept := cur.FactByID(playID); kept {
+		t.Error("the project of a team that is no longer listed is kept")
 	}
 }
 
@@ -872,6 +896,10 @@ func TestOddValuesInAnswers(t *testing.T) {
 			map[string]any{"key": "NEW_TARGET", "target": []string{"somewhere-new"}},
 			map[string]any{"key": "NOWHERE", "target": []string{}},
 			map[string]any{"key": "CUSTOM", "target": []string{}, "customEnvironmentIds": []string{"env_1"}},
+			map[string]any{"key": "CUSTOM_NO_TARGET", "customEnvironmentIds": []string{"env_1"}},
+			map[string]any{"key": "CUSTOM_NULL_TARGET", "target": nil, "customEnvironmentIds": []string{"env_1"}},
+			map[string]any{"key": "CUSTOM_ODD_TARGET", "target": 7, "customEnvironmentIds": []string{"env_1"}},
+			map[string]any{"key": "CUSTOM_AND_PRODUCTION", "target": []string{"production"}, "customEnvironmentIds": []string{"env_1"}},
 			map[string]any{"target": []string{"production"}},
 		}
 		d.projects[teamAcme][0]["framework"] = "next js; rm -rf"
@@ -898,23 +926,34 @@ func TestOddValuesInAnswers(t *testing.T) {
 		t.Errorf("%d projects, want the one with a usable ID", n)
 	}
 	web := byID(t, s, webID)
-	if got := list(web.Details["env_keys"]); !reflect.DeepEqual(got, []string{"GOOD_NAME"}) {
+	if got := list(web.Details["env_keys"]); !reflect.DeepEqual(got, []string{"CUSTOM_AND_PRODUCTION", "GOOD_NAME"}) {
 		t.Errorf("env_keys = %v", got)
 	}
-	// A variable is in the list of custom environments only when the
-	// answer says it is set for one. One whose target is in no form that is
-	// known, or names nothing that is known, is in no list, and the project
-	// says that there are such.
-	if got := list(web.Details["custom_env_keys"]); !reflect.DeepEqual(got, []string{"CUSTOM"}) {
+	// A variable the answer names a custom environment for is in that
+	// list, whatever its targets are: empty, null, absent or unreadable.
+	if got := list(web.Details["custom_env_keys"]); !reflect.DeepEqual(got, []string{"CUSTOM", "CUSTOM_AND_PRODUCTION", "CUSTOM_NO_TARGET", "CUSTOM_NULL_TARGET", "CUSTOM_ODD_TARGET"}) {
 		t.Errorf("custom_env_keys = %v", got)
 	}
-	if got := list(web.Attributes["unread"]); !reflect.DeepEqual(got, []string{"environment variables whose target is not known"}) {
+	// A variable with no target at all, or one this program has no list
+	// for, was read and is in no list. Only targets in a form that cannot
+	// be read are something the project says it does not know.
+	if got := list(web.Attributes["unread"]); !reflect.DeepEqual(got, []string{"the targets of some environment variables"}) {
 		t.Errorf("unread = %v", got)
 	}
-	for _, name := range []string{"ODD_TARGET", "NULL_TARGET", "NO_TARGET", "NEW_TARGET", "NOWHERE"} {
+	for _, name := range []string{`"ODD_TARGET"`, `"NULL_TARGET"`, `"NO_TARGET"`, `"NEW_TARGET"`, `"NOWHERE"`} {
 		if raw, _ := json.Marshal(web); strings.Contains(string(raw), name) {
-			t.Errorf("%s is in a list although its target is not known", name)
+			t.Errorf("%s is in a list although it is set for none of them", name)
 		}
+	}
+	// Without a target that cannot be read, nothing is marked.
+	plain := finalized(t, collectFrom(t, &fake{change: func(d *data) {
+		d.projects[teamAcme][0]["env"] = []any{
+			map[string]any{"key": "NULL_TARGET", "target": nil}, map[string]any{"key": "NO_TARGET"}, map[string]any{"key": "NOWHERE", "target": []string{}},
+			map[string]any{"key": "CUSTOM_NO_TARGET", "customEnvironmentIds": []string{"env_1"}}, map[string]any{"key": "NEW_TARGET", "target": []string{"somewhere-new"}},
+		}
+	}}))
+	if f := byID(t, plain, webID); has(f, "unread") || !reflect.DeepEqual(list(f.Details["custom_env_keys"]), []string{"CUSTOM_NO_TARGET"}) || len(list(f.Details["env_keys"])) != 0 {
+		t.Errorf("variables without a target: unread %v, custom %v, production %v", f.Attributes["unread"], f.Details["custom_env_keys"], f.Details["env_keys"])
 	}
 	for _, key := range []string{"framework", "root_directory", "repository", "git_provider"} {
 		if has(web, key) {

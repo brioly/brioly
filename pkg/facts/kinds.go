@@ -223,7 +223,13 @@ var Kinds = map[string]Kind{
 	},
 
 	// ---- Code ----
-	"code.repository": {Structural: []string{"primary_language"}, Detail: []string{"languages"}, Volatile: []string{"checked_out_branch"}, Anchor: true},
+	// checkout_dir is set for a checkout scanned under a name of the user's
+	// choosing (name: in brioly.yaml): the directory of the checkout the
+	// scan covers, "." for all of it. The name replaces the repository's ID,
+	// which otherwise says so. It is not live state; it is in this tier
+	// because the tier is in no hash and no document, so that recording it
+	// changed neither for repositories scanned before it was recorded.
+	"code.repository": {Structural: []string{"primary_language"}, Detail: []string{"languages"}, Volatile: []string{"checked_out_branch", "checkout_dir"}, Anchor: true},
 	"code.dependency": {Structural: []string{"ecosystem", "major", "dev", "manifest"}, Detail: []string{"version_constraint"}},
 	"code.framework":  {Structural: []string{"detected_from"}},
 	// final_base_image_version is the version the final image's tag starts
@@ -367,10 +373,11 @@ var Kinds = map[string]Kind{
 			"framework", "node_version", "deployment_protection", "unread"},
 		// env_keys are the names of the environment variables set for
 		// production; preview_env_keys and development_env_keys those of the
-		// other two targets; custom_env_keys those set for none of the three
-		// and, as the API says, for a custom environment. A variable whose
-		// targets the answer gives in no form that is known is in none of
-		// them, and unread says so.
+		// other two targets; custom_env_keys those the API says are set for
+		// a custom environment, whatever else they are set for. A variable
+		// that is set for none of these is in none of the lists. When the
+		// answer gives a variable's targets in a form that cannot be read,
+		// unread says that the targets of some variables are not known.
 		Detail: []string{"unverified_domains", "function_regions", "env_keys", "preview_env_keys", "development_env_keys", "custom_env_keys"},
 		Anchor: true,
 	},

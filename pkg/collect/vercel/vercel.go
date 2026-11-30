@@ -164,7 +164,7 @@ type link struct {
 }
 
 // envVar decodes an environment variable's name, the targets it is set for
-// and whether it is set for a custom environment. Its value is in the same
+// and the custom environments it is set for. Its value is in the same
 // object, as plain text or as ciphertext ("value", and in some answers
 // "vsmValue", "legacyValue" and an encrypted copy inside
 // "internalContentHint"), and so is a comment someone wrote about it. None
@@ -179,25 +179,34 @@ type envVar struct {
 }
 
 // targets is the list of targets a variable is set for. The API writes it
-// as a list or, for a single one, as a string.
+// as a list or, for a single one, as a string; a variable set for no target
+// has an empty list, null, or no targets at all.
 type targets struct {
 	list []string
-	// known: the answer had the targets in one of those two forms.
-	known bool
+	// unreadable: the answer has the targets in a form that is none of
+	// those, so what the variable is set for is not known.
+	unreadable bool
 }
 
 func (t *targets) UnmarshalJSON(b []byte) error {
 	*t = targets{}
+	if strings.TrimSpace(string(b)) == "null" {
+		return nil
+	}
 	var list []string
-	if strings.TrimSpace(string(b)) != "null" && json.Unmarshal(b, &list) == nil {
-		t.list, t.known = list, true
+	if json.Unmarshal(b, &list) == nil {
+		t.list = list
 		return nil
 	}
 	var one string
-	if json.Unmarshal(b, &one) == nil && one != "" {
-		t.list, t.known = []string{one}, true
+	if json.Unmarshal(b, &one) == nil {
+		if one != "" {
+			t.list = []string{one}
+		}
+		return nil
 	}
-	return nil // any other shape: the targets are not known
+	t.unreadable = true
+	return nil
 }
 
 // protection decodes one kind of deployment protection: whether the answer
@@ -548,10 +557,12 @@ func (s *scan) fromToken(teamsErr error) {
 	if err != nil {
 		all(err, "")
 	}
-	// A list of teams that failed for a reason that may pass can hide teams
-	// this scan then never visits: what an earlier scan saw in them is kept.
-	if teamsErr != nil && !stable(teamsErr) {
-		all(teamsErr, "some teams may not have been read")
+	// Without the list of teams, the teams this answer does not show were
+	// not looked at: whether the list failed for a reason that may pass or
+	// was refused, that is not the same as those teams being gone. What an
+	// earlier scan saw in them is kept.
+	if teamsErr != nil {
+		all(teamsErr, "the teams could not be listed, so other teams were not read")
 	}
 }
 
@@ -705,37 +716,33 @@ func (s *scan) describe(f *facts.Fact, p project) {
 	// Read, so each of the three targets has a list, empty or not: "none"
 	// and "not read" are different things.
 	byTarget := map[string][]string{"env_keys": {}, "preview_env_keys": {}, "development_env_keys": {}}
-	unplaced := false
+	unreadable := false
 	for _, v := range *p.Env {
 		// A name that is not a variable's name is not kept: nothing but a
 		// name may come out of this object.
 		if !envName.MatchString(v.Key) {
 			continue
 		}
-		placed := false
 		for _, t := range v.Target.list {
 			if a, ok := envTargets[t]; ok {
 				byTarget[a] = append(byTarget[a], v.Key)
-				placed = true
 			}
 		}
-		switch {
-		case placed:
-		case v.Target.known && len(v.CustomEnvironmentIDs) > 0:
-			// Set for no standard target, and the answer names a custom
-			// environment it is set for.
+		// The answer names a custom environment the variable is set for:
+		// that places it, whatever its targets are.
+		if len(v.CustomEnvironmentIDs) > 0 {
 			byTarget["custom_env_keys"] = append(byTarget["custom_env_keys"], v.Key)
-		default:
-			// What it is set for is not something this program knows: it
-			// is put into no list, and the project says so.
-			unplaced = true
 		}
+		// Targets in a form this program cannot read: which of the three
+		// the variable is set for is not known, and the project says so. A
+		// variable that simply has no target was read, and is in no list.
+		unreadable = unreadable || v.Target.unreadable
 	}
 	for attr, names := range byTarget {
 		f.Attributes[attr] = facts.SortedStrings(names)
 	}
-	if unplaced {
-		unread(f, "environment variables whose target is not known")
+	if unreadable {
+		unread(f, "the targets of some environment variables")
 	}
 }
 

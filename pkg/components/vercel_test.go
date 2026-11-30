@@ -33,6 +33,15 @@ func (w *world) checkout(id, name, remote string) string {
 	return id
 }
 
+// named adds a repository as a scan under a name of the user's choosing
+// makes it: the name is in the ID, and the directory of the checkout the
+// scan covers ("." for all of it) is recorded apart.
+func (w *world) named(id, name, remote, dir string) string {
+	w.checkout(id, name, remote)
+	w.s.Facts[len(w.s.Facts)-1].Volatile = map[string]any{"checkout_dir": dir}
+	return id
+}
+
 // githubRepo adds a repository of acme with one workflow, checked out from
 // GitHub, and returns their IDs.
 func (w *world) githubRepo(name string) (repoID, workflowID string) {
@@ -107,7 +116,7 @@ func TestVercelProjectIsLinkedToTheRepositoryItNames(t *testing.T) {
 	repoTools := w.fact("repo:tools", "code.repository", "tools", facts.Source{Connector: "local_repo", Scope: "tools"}, nil)
 	// Named in brioly.yaml: the ID has the chosen name, the remote has the
 	// repository's own.
-	storefront := w.checkout("gh:acme/shop-frontend", "shop-frontend", "https://github.com/acme/storefront")
+	storefront := w.named("gh:acme/shop-frontend", "shop-frontend", "https://github.com/acme/storefront", ".")
 	// Named "api" in brioly.yaml while its remote is another repository:
 	// the name the user chose is not what the project's statement is
 	// matched against.
@@ -147,6 +156,71 @@ func TestVercelProjectIsLinkedToTheRepositoryItNames(t *testing.T) {
 	for _, l := range w.made(web) {
 		if strings.Contains(l, ProducerGitLink) {
 			t.Errorf("linked to one of two repositories that differ by case: %s", l)
+		}
+	}
+}
+
+// A scan under a name has the name for an ID, whatever part of the checkout
+// it covers. The stated link is made only to a scan whose directory is
+// known and is what the project is built from: a named scan of another
+// directory is not the project's code, and a named scan that does not say
+// its directory (as scans made before the directory was recorded) is
+// neither linked nor in the way of the scan of the whole repository.
+func TestNamedScansAndTheStatedRepository(t *testing.T) {
+	const remote = "git@github.com:acme/platform.git"
+	docsProject := map[string]any{"repository": "acme/platform", "git_provider": "github", "root_directory": "apps/docs"}
+	siteProject := map[string]any{"repository": "acme/platform", "git_provider": "github"}
+
+	// apps/blog scanned as "blog": not what a project built from apps/docs
+	// is built from, with or without its directory on record.
+	for name, add := range map[string]func(w *world){
+		"directory recorded":     func(w *world) { w.named("gh:acme/blog", "blog", remote, "apps/blog") },
+		"directory not recorded": func(w *world) { w.checkout("gh:acme/blog", "blog", remote) },
+	} {
+		w := newWorld(t)
+		docs, site := w.project("docs", docsProject), w.project("site", siteProject)
+		add(w)
+		if _, warnings := w.build(); len(warnings) != 0 {
+			t.Errorf("%s: warnings: %v", name, warnings)
+		}
+		none(t, name+": a project built from another directory", w.made(docs))
+		none(t, name+": a project built from the repository's root", w.made(site))
+	}
+
+	// The root and apps/docs scanned as "docs".
+	w := newWorld(t)
+	docs, site, blog := w.project("docs", docsProject), w.project("site", siteProject), w.project("blog", map[string]any{"repository": "acme/platform", "git_provider": "github", "root_directory": "apps/blog"})
+	root := w.checkout("gh:acme/platform", "platform", remote)
+	named := w.named("gh:acme/docs", "docs", remote, "apps/docs")
+	if _, warnings := w.build(); len(warnings) != 0 {
+		t.Errorf("warnings: %v", warnings)
+	}
+	one(t, "the directory scanned under a name", w.made(docs), "built_from "+named+" observed "+ProducerGitLink)
+	one(t, "the root", w.made(site), "built_from "+root+" observed "+ProducerGitLink)
+	one(t, "a directory that was not scanned by itself", w.made(blog), "built_from "+root+" observed "+ProducerGitLink)
+
+	// The same, from a scan that did not record the directory: the named
+	// scan is not known to be apps/docs, so it is not linked, and it does
+	// not make the root one of two.
+	w = newWorld(t)
+	docs, site = w.project("docs", docsProject), w.project("site", siteProject)
+	root = w.checkout("gh:acme/platform", "platform", remote)
+	w.checkout("gh:acme/docs", "docs", remote)
+	if _, warnings := w.build(); len(warnings) != 0 {
+		t.Errorf("warnings: %v", warnings)
+	}
+	one(t, "docs, when the named scan does not say its directory", w.made(docs), "built_from "+root+" observed "+ProducerGitLink)
+	one(t, "the root, when the named scan does not say its directory", w.made(site), "built_from "+root+" observed "+ProducerGitLink)
+
+	// A directory scanned under the repository's own name says so, and is
+	// not taken for the whole repository.
+	w = newWorld(t)
+	site = w.project("site", siteProject)
+	w.named("gh:acme/platform", "platform", remote, "apps/docs")
+	w.build()
+	for _, l := range w.made(site) {
+		if strings.Contains(l, ProducerGitLink) {
+			t.Errorf("a directory scanned under the repository's name is linked as the repository: %s", l)
 		}
 	}
 }

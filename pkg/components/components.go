@@ -615,13 +615,41 @@ func githubOwner(repo facts.Fact) string {
 	return ""
 }
 
+// scannedDir returns which directory of its repository on GitHub a scanned
+// repository covers ("" for all of it), and whether that is known.
+//
+//   - A directory of a checkout scanned by itself has it after "//" in its ID.
+//   - A scan under a name of the user's choosing has that name for an ID,
+//     whatever part of the checkout it covers; the collector records the
+//     directory apart (checkout_dir, "." for all of it).
+//   - Otherwise the ID is the repository's own name on GitHub, and the scan
+//     is of all of it.
+//
+// A scan under another name that says nothing of its directory (made before
+// the directory was recorded) could be any part of the repository: it is
+// not known, and nothing is concluded from it.
+func scannedDir(repo facts.Fact, github string) (dir string, known bool) {
+	if _, sub, ok := strings.Cut(repo.ID, "//"); ok {
+		return sub, sub != ""
+	}
+	if v, ok := repo.Volatile["checkout_dir"].(string); ok {
+		if v == "." {
+			return "", true
+		}
+		return v, v != ""
+	}
+	return "", strings.EqualFold(repo.ID, facts.RepoID(path.Dir(github), path.Base(github)))
+}
+
 // gitLinked returns the scanned repository a Vercel project is connected
 // to, or "". The project names the repository as GitHub does ("acme/web"),
 // and the remote of a scanned repository says which repository on GitHub it
-// is. A project built from a directory of the repository is linked to that
-// directory when it was scanned by itself, otherwise to the repository.
+// is. The link is to the scan of what the project is built from: of the
+// directory the project names when that directory was scanned by itself,
+// otherwise of the whole repository. A scan of another directory, or of a
+// part that is not known, is never linked and never stands in the way.
 // Names on GitHub do not differ by case alone; paths inside a repository
-// do. When two scanned repositories fit, neither is linked.
+// do. When two scans fit, neither is linked.
 func gitLinked(project facts.Fact, scanned []facts.Fact) string {
 	if project.Kind != "vercel.project" || attrString(project, "git_provider") != "github" {
 		return ""
@@ -632,15 +660,15 @@ func gitLinked(project facts.Fact, scanned []facts.Fact) string {
 	}
 	var whole, directory []string
 	for _, r := range scanned {
-		if !strings.EqualFold(onGitHub(r), repo) {
+		github := onGitHub(r)
+		if !strings.EqualFold(github, repo) {
 			continue
 		}
-		// A directory of a checkout that was scanned by itself has the
-		// directory after "//" in its ID.
-		switch _, dir, sub := strings.Cut(r.ID, "//"); {
-		case !sub:
+		switch dir, known := scannedDir(r, github); {
+		case !known:
+		case dir == "":
 			whole = append(whole, r.ID)
-		case root != "" && dir == root:
+		case dir == root:
 			directory = append(directory, r.ID)
 		}
 	}
