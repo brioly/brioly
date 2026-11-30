@@ -172,7 +172,7 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		q := r.URL.Query()
-		if q.Get("limit") != "100" {
+		if q.Get("limit") != "100" && r.URL.Path != "/small" {
 			t.Errorf("limit = %q", q.Get("limit"))
 		}
 		switch r.URL.Path {
@@ -194,8 +194,41 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 			default:
 				t.Errorf("from = %q", q.Get("from"))
 			}
+		case "/tokens-until": // a continuation token that the list takes as until, and ignores as from
+			switch {
+			case q.Get("until") == "TOKEN":
+				w.Write([]byte(`{"teams":[{"id":"b"}],"pagination":{"count":1,"next":null}}`))
+			default:
+				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":"TOKEN"}}`))
+			}
+		case "/tokens-strict": // likewise, and it does not accept from at all
+			switch {
+			case q.Get("from") != "":
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":{"code":"bad_request","message":"Invalid from"}}`))
+			case q.Get("until") == "TOKEN":
+				w.Write([]byte(`{"teams":[{"id":"b"}],"pagination":{"count":1,"next":null}}`))
+			default:
+				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":"TOKEN"}}`))
+			}
+		case "/exact": // a last page that is empty
+			if q.Get("until") == "" {
+				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":9,"prev":null}}`))
+			} else {
+				w.Write([]byte(`{"teams":[],"pagination":{"count":0,"next":null,"prev":9}}`))
+			}
 		case "/whole":
 			w.Write([]byte(`[{"id":"a"},{"id":"b"}]`))
+		case "/small": // a list that does not accept the page size asked for
+			switch {
+			case q.Get("limit") != "":
+				w.WriteHeader(http.StatusBadRequest)
+				w.Write([]byte(`{"error":{"code":"bad_request","message":"Invalid limit"}}`))
+			case q.Get("until") == "":
+				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":7,"prev":null}}`))
+			default:
+				w.Write([]byte(`{"teams":[{"id":"b"}],"pagination":{"count":1,"next":null,"prev":null}}`))
+			}
 		case "/null":
 			w.Write([]byte(`{"teams":null,"pagination":null}`))
 		case "/same": // the same page again and again
@@ -215,7 +248,7 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 	read := func(path string, max int) ([]team, error) {
 		return list(context.Background(), c, path, path, "teams", max, func(t team) string { return t.ID })
 	}
-	for path, want := range map[string]int{"/times": 3, "/tokens": 2, "/whole": 2, "/null": 0} {
+	for path, want := range map[string]int{"/times": 3, "/tokens": 2, "/tokens-until": 2, "/tokens-strict": 2, "/exact": 1, "/whole": 2, "/null": 0, "/small": 2} {
 		items, err := read(path, 10)
 		if err != nil || len(items) != want {
 			t.Errorf("%s: %d items, err %v; want %d", path, len(items), err, want)

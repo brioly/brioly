@@ -335,27 +335,33 @@ func decodePage[T any](what, key string, body json.RawMessage) (page[T], error) 
 	return p, nil
 }
 
-// nextQuery turns pagination.next into the query of the next request. The
-// API has two forms: a time in milliseconds, which goes into "until", and a
-// continuation token (a string), which goes into "from". Anything else is
-// not followed.
-func nextQuery(next json.RawMessage) (string, bool) {
+// cursor is pagination.next of a page: where the next page starts.
+type cursor struct {
+	value string
+	// token: a continuation token (the API writes it as a string), not a
+	// time in milliseconds (a number).
+	token bool
+}
+
+// parseCursor reads pagination.next. The API has two forms, a time and a
+// continuation token; anything else is not followed.
+func parseCursor(next json.RawMessage) (cursor, bool) {
 	if len(next) == 0 || len(next) > 1024 {
-		return "", false
+		return cursor{}, false
 	}
 	if next[0] == '"' {
 		var s string
 		if err := json.Unmarshal(next, &s); err != nil || s == "" {
-			return "", false
+			return cursor{}, false
 		}
-		return "from=" + url.QueryEscape(s), true
+		return cursor{value: s, token: true}, true
 	}
 	for _, c := range next {
 		if c < '0' || c > '9' {
-			return "", false
+			return cursor{}, false
 		}
 	}
-	return "until=" + string(next), true
+	return cursor{value: string(next)}, true
 }
 
 // list reads a paginated list: the items under key of every page, at most
@@ -364,6 +370,13 @@ func nextQuery(next json.RawMessage) (string, bool) {
 // being read for ever. An item without a name is returned as it is. When
 // the list is longer than max, the first max items are returned with an
 // errLimit error; any other error returns no items.
+//
+// A time goes back to the API as "until". A continuation token goes back
+// as "from", which is where the API documents it; should that not move the
+// list forward (the same items again, or the request not accepted), the
+// token is tried once as "until", the parameter the other form uses.
+// Likewise the page size: should the API not accept the one asked for, the
+// list is read in pages of the API's own size.
 func list[T any](ctx context.Context, api API, what, path, key string, max int, id func(T) string) ([]T, error) {
 	var all []T
 	seen := map[string]bool{}
@@ -371,14 +384,41 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	query := "limit=" + strconv.Itoa(pageSize)
+	size, tokenParam := "limit="+strconv.Itoa(pageSize), "from"
+	var cur *cursor
 	// Every page but the last must bring something new (below), so a list
-	// is read in at most max+1 requests, however small its pages are.
+	// is read in at most max+1 requests and the two second tries, however
+	// small its pages are.
 	for n := 0; ; n++ {
-		if n > max+1 {
+		if n > max+3 {
 			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
 		}
-		body, err := api.Get(ctx, what, path+sep+query)
+		var query []string
+		if size != "" {
+			query = append(query, size)
+		}
+		if cur != nil {
+			param := "until"
+			if cur.token {
+				param = tokenParam
+			}
+			query = append(query, param+"="+url.QueryEscape(cur.value))
+		}
+		full := path
+		if len(query) > 0 {
+			full += sep + strings.Join(query, "&")
+		}
+		body, err := api.Get(ctx, what, full)
+		if errors.Is(err, ErrRejected) {
+			switch {
+			case cur == nil && size != "":
+				size = ""
+				continue
+			case cur != nil && cur.token && tokenParam == "from":
+				tokenParam = "until"
+				continue
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -387,12 +427,13 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 			return nil, err
 		}
 		fresh := 0
+		var nameless []T
 		for _, it := range p.items {
 			k := id(it)
 			if k == "" {
 				// Kept, for the caller to say that it is not usable; it
 				// does not count as the list moving forward.
-				all = append(all, it)
+				nameless = append(nameless, it)
 				continue
 			}
 			if seen[k] {
@@ -402,6 +443,13 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 			fresh++
 			all = append(all, it)
 		}
+		// The page after a continuation token holds only what was already
+		// read: the token did not take the list forward.
+		if fresh == 0 && len(p.items) > len(nameless) && cur != nil && cur.token && tokenParam == "from" {
+			tokenParam = "until"
+			continue
+		}
+		all = append(all, nameless...)
 		if len(all) > max {
 			return all[:max], errLimit(key, max)
 		}
@@ -413,10 +461,10 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 		if fresh == 0 {
 			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
 		}
-		q, ok := nextQuery(p.next)
+		c, ok := parseCursor(p.next)
 		if !ok {
 			return nil, fmt.Errorf("vercel: GET %s: the answer names a next page in a form that is not known", what)
 		}
-		query = "limit=" + strconv.Itoa(pageSize) + "&" + q
+		cur = &c
 	}
 }
