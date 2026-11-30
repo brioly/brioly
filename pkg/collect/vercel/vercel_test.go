@@ -769,6 +769,7 @@ func TestOddValuesInAnswers(t *testing.T) {
 		d.domains[prjWeb] = append(d.domains[prjWeb], map[string]any{"name": "not a host name", "verified": true}, map[string]any{"name": "<b>.example.com", "verified": true},
 			map[string]any{"name": "*.apps.example.com", "verified": true})
 		d.teams[1]["id"] = "team with spaces"
+		delete(d.projects[teamAcme][2], "id") // a project the answer gives no ID for
 	}}))
 	for _, f := range s.Facts {
 		if strings.ContainsAny(f.ID, " <>|`") || strings.Contains(f.ID, "..") {
@@ -781,6 +782,9 @@ func TestOddValuesInAnswers(t *testing.T) {
 	}
 	if c := cov["|vercel.team"]; c.Status != facts.CoveragePartial {
 		t.Errorf("a team without a usable ID: %+v", c)
+	}
+	if n := len(s.FactsOfKind("vercel.project")); n != 1 {
+		t.Errorf("%d projects, want the one with a usable ID", n)
 	}
 	web := byID(t, s, webID)
 	if got := list(web.Details["env_keys"]); !reflect.DeepEqual(got, []string{"GOOD_NAME"}) {

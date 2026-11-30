@@ -359,10 +359,11 @@ func nextQuery(next json.RawMessage) (string, bool) {
 }
 
 // list reads a paginated list: the items under key of every page, at most
-// max of them. id names an item, so that a page that brings nothing new
-// ends the list as an error instead of being read for ever. When the list
-// is longer than max, the first max items are returned with an errLimit
-// error; any other error returns no items.
+// max of them. id names an item, so that an item listed twice is read once
+// and a page that brings nothing new ends the list as an error instead of
+// being read for ever. An item without a name is returned as it is. When
+// the list is longer than max, the first max items are returned with an
+// errLimit error; any other error returns no items.
 func list[T any](ctx context.Context, api API, what, path, key string, max int, id func(T) string) ([]T, error) {
 	var all []T
 	seen := map[string]bool{}
@@ -388,7 +389,13 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 		fresh := 0
 		for _, it := range p.items {
 			k := id(it)
-			if k == "" || seen[k] {
+			if k == "" {
+				// Kept, for the caller to say that it is not usable; it
+				// does not count as the list moving forward.
+				all = append(all, it)
+				continue
+			}
+			if seen[k] {
 				continue
 			}
 			seen[k] = true
