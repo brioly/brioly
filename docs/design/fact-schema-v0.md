@@ -441,7 +441,7 @@ Cloudflare API(v4)를 API 토큰으로 읽습니다(`pkg/collect/cloudflare`, br
 | `cloudflare_worker`, `cloudflare_pages_project` | `cloudflare/wrangler-action`, `wrangler deploy`, `wrangler pages deploy`, `cloudflare/pages-action` | 이름. `--name`이 없으면 작업 디렉터리의 `wrangler.toml`/`.json`/`.jsonc`에서 읽음(`--env`면 그 환경의 이름 또는 `이름-환경`) |
 | `terraform` | `terraform apply`, `tofu apply`, `terragrunt apply` | 디렉터리 |
 | `cloudformation_stack`, `codedeploy_application`, `elastic_beanstalk_environment`, `serverless_framework`, `sam`, `cdk` | `aws cloudformation deploy`, `aws-actions/aws-cloudformation-github-deploy`, `aws deploy create-deployment`, `eb deploy`, `serverless deploy`, `sam deploy`, `cdk deploy` | stack / app / 디렉터리 |
-| `github_release`, `github_pages`, `vercel`, `cloud_run_service`, `azure_web_app`, `argocd_application` | `gh release create`, `softprops/action-gh-release`, `goreleaser`, `actions/deploy-pages`, `vercel --prod`, `gcloud run deploy`, `azure/webapps-deploy`, `argocd app sync` | 이름이 있으면 이름 |
+| `github_release`, `github_pages`, `vercel`, `cloud_run_service`, `azure_web_app`, `argocd_application` | `gh release create`, `softprops/action-gh-release`, `goreleaser`, `actions/deploy-pages`, `vercel --prod`, `gcloud run deploy`, `azure/webapps-deploy`, `argocd app sync` | 이름이 있으면 이름. `vercel`은 디렉터리만 알 수 있고(프로젝트 이름은 파일에 없음), Vercel을 스캔했으면 레포로 프로젝트와 이음(아래 "Vercel 읽기") |
 
 인증 방식(`auth`)은 파일이 보여주는 만큼만 말합니다. `oidc`: `aws-actions/configure-aws-credentials`에 `role-to-assume`이 있고, 그 job에서 그 전에 access key를 쓴 적이 없고, job(없으면 workflow)의 `permissions`에 `id-token: write`가 있을 때. `static_keys`: `aws-access-key-id` 입력이 있거나 workflow·job·step의 `env:`에 `AWS_ACCESS_KEY_ID`라는 **이름**이 있을 때. 한 번 key를 쓴 job은 그 뒤에 role을 수임해도(`role-chaining` 포함) `static_keys`입니다. `role`: role을 수임하지만 무엇으로 로그인하는지 파일로 알 수 없을 때(`id-token` 권한이 없음, `web-identity-token-file`, 앞선 자격 증명 없이 `role-chaining`). Cloudflare는 `apiToken` 입력이나 `CLOUDFLARE_API_TOKEN` 이름이 있으면 `api_token`. ECR 이미지의 `account`는 `amazon-ecr-login`의 `registries` 입력이 계정 하나를 리터럴로 적었을 때만 채웁니다(role의 계정으로 채우지 않음: registry와 role의 계정은 다를 수 있음).
 
@@ -578,3 +578,55 @@ Cloudflare API(v4)를 API 토큰으로 읽습니다(`pkg/collect/cloudflare`, br
 **이름만으로는 잇지 않음**: Route 53(와 Cloudflare) 레코드를 CloudFront 배포나 API에 잇는 것은 레코드의 대상이 그 배포의 도메인 이름이나 API의 주소일 때뿐입니다. 배포의 alias나 API의 custom domain이 레코드 이름과 같다는 것만으로는 잇지 않습니다(레코드가 다른 곳을 가리킬 수 있음).
 
 **한계**: EC2 인스턴스 프로필과 EKS의 IRSA는 Role과 잇지 않습니다. API Gateway의 authorizer가 무엇을 검사하는지, CloudFront 뒤의 origin이 배포만 받는지는 읽지 않습니다. Route 53 zone은 다이어그램에 그리지 않습니다(DNS는 요청이 지나는 길이 아님). ElastiCache의 지원 종료일은 Redis OSS만 표에 있고(`amazon-elasticache-redis`) Valkey와 Memcached는 "모름"으로 나옵니다.
+
+## Vercel 읽기 (2026-11-30 추가)
+
+Vercel API를 access token으로 읽습니다(`pkg/collect/vercel`, brioly.yaml의 `sources.vercel.api_token`에는 `${VERCEL_TOKEN}` 같은 참조만 적음). 주소는 `https://api.vercel.com`으로 고정이고 `ClientOptions.BaseURL`로만 바꿀 수 있습니다(테스트용. CLI에서는 `BRIOLY_VERCEL_API_URL`). 토큰은 `Authorization` 헤더 말고는 어디에도 남지 않고, 리다이렉트는 따라가지 않습니다.
+
+- **Vercel 토큰은 읽기 전용으로 만들 수 없습니다.** 범위(계정 전체, 팀 하나, 프로젝트 하나) 안에서 읽기와 쓰기를 모두 할 수 있습니다: 배포, 설정 변경, 환경변수 값 조회. brioly가 보내는 요청과 저장하는 것이 좁을 뿐, 토큰 자체가 좁은 것이 아닙니다. README와 안내에서 이것을 그대로 말합니다.
+- **보내는 요청은 GET 세 가지뿐입니다.**
+
+| 요청 | 저장하는 것 | 응답에 들어 있지만 디코딩하지 않는 것 |
+|---|---|---|
+| `GET /v2/teams` | 팀 ID, slug, 이름 | 멤버, 결제, SAML 설정, 초대 코드 |
+| `GET /v10/projects` (`teamId`를 붙이거나, 팀을 모를 때는 붙이지 않음) | 이름, 프레임워크, Node.js 버전, root directory, 함수 region, 연결된 Git 레포와 production branch, 배포 보호의 종류와 범위, 환경변수의 **이름**과 대상 | **환경변수의 값**(`value`, `vsmValue`, `legacyValue`, `internalContentHint.encryptedValue`)과 comment, 최근 배포(ID·URL·커밋·만든 사람), deploy hook URL, 보호 우회 secret, Trusted IP 주소, 분석·방화벽 설정 |
+| `GET /v9/projects/{id}/domains` | 도메인 이름, redirect 대상, 연결된 branch나 custom environment, 검증 여부 | 도메인 검증에 쓰는 값(`verification`) |
+
+- 값은 "읽고 버리는" 것이 아니라 **디코딩하는 struct에 필드가 없습니다**(`envVar`는 `key`와 `target`뿐). `TestWhatIsDecodedHasNoPlaceForAValue`가 struct의 모양을 고정합니다. 값을 돌려주는 endpoint(`/v1/projects/{id}/env/{id}`, `/v1/env/{id}`)와 `decrypt` 파라미터는 쓰지 않고, `/v10/projects/{id}/env`도 부르지 않습니다(이름은 프로젝트 목록에 이미 있음). `TestOnlyTheListedRequestsAreSent`가 실제로 나간 요청을 세 가지 틀과 대조합니다.
+- **배포로 바뀌는 값은 아예 수집하지 않습니다**(배포 ID·URL, 커밋, 수정 시각, 상태). 그래서 배포는 어떤 해시도 바꾸지 않습니다. volatile 속성도 없습니다.
+
+| 사실 | ID | 구조 속성 | detail |
+|---|---|---|---|
+| `vercel.team` | `vercel:team/<팀 ID>` (Name은 slug) | | `team_name` |
+| `vercel.project` | `vercel:project/<팀 ID>/<프로젝트 ID>` (Name은 프로젝트 이름) | `domains`(검증된 production 도메인. `*.vercel.app` 포함), `redirects`(`a -> b`), `branch_domains`(`호스트 (branch 이름)`, `호스트 (environment slug)`), `repository`, `git_provider`, `production_branch`, `root_directory`, `framework`, `node_version`, `deployment_protection`(`종류:범위`. 종류는 `vercel_authentication`·`password`·`trusted_ips`·`passport`, 범위는 Vercel의 값 그대로), `unread` | `unverified_domains`, `function_regions`, `env_keys`(production), `preview_env_keys`, `development_env_keys`, `custom_env_keys`(custom environment에만 걸린 것) |
+
+- **ID는 Vercel이 준 팀·프로젝트 ID로 만듭니다.** 이름을 바꿔도 같은 사실이고(컴포넌트와 주석이 유지됨), 응답의 이름이 무엇이든 ID에 들어가지 않습니다. ID 모양(`[A-Za-z0-9_-]{1,64}`)이 아닌 값은 쓰지 않고 그 항목을 건너뛰며 coverage를 `partial`로 남깁니다. 프레임워크·region·provider 같은 짧은 값과 환경변수 이름·호스트 이름도 정해진 모양일 때만 저장합니다.
+- **Scope는 고정값 `api.vercel.com`, Region은 읽은 위치입니다**: 팀 사실은 빈 값, 프로젝트는 팀 ID. coverage도 그 단위라서 한 팀을 읽지 못해도 다른 팀의 변경과 삭제는 그대로 잡힙니다. 팀 목록 자체를 읽지 못하면 Region `*`(`facts.AnyRegion`) 항목을 남깁니다(Cloudflare와 같음). 이전에 `complete`였던 팀이 이번에 항목조차 없으면 `diff`가 `coverage-lost`로 알립니다.
+- **토큰 범위별 동작**
+  - 계정 전체 / 팀: `/v2/teams`로 팀을 찾고 팀마다 `/v10/projects?teamId=…`.
+  - 팀을 하나도 모를 때(팀 목록이 거부되거나 비어 있음): `teamId` 없이 `/v10/projects`를 부르고(Vercel이 토큰에서 팀·프로젝트를 정함) 응답의 `accountId`로 팀을 압니다. 그 목록이 팀의 전부인지는 토큰에 달려 있으므로 팀마다 팀 이름을 붙인 목록을 다시 요청합니다. 받으면 그것이 팀의 프로젝트 전부입니다(`complete`).
+  - 그 요청이 거부되면 프로젝트 하나짜리 토큰입니다. 프로젝트를 **자기만의 region**(`<팀 ID>/<프로젝트 ID>`)으로 `complete`하게 읽고, 팀의 항목은 `denied`로 둡니다. 그래서 그 프로젝트의 변경은 계속 잡히고, 넓은 토큰으로 읽었던 팀의 나머지 프로젝트는 지워지지 않고 "읽지 못함"으로 이어받습니다. `vercel.team`은 `denied`입니다.
+  - 팀 목록은 받았는데 모든 팀이 프로젝트 목록을 거부할 때도 `teamId` 없이 한 번 더 묻습니다.
+- **실패 처리**(AWS·Cloudflare와 같은 규칙)
+  - 목록은 읽혔는데 프로젝트 하나의 도메인만 거부(4xx, Vercel의 오류 본문 있음): 그 사실에 `unread: ["domains"]`를 남기고 도메인 속성은 **두지 않으며**, kind는 `complete`.
+  - 목록과 도메인 요청 사이에 삭제된 프로젝트(404): 없는 것으로. 단, 목록의 모든 프로젝트가 404이면 삭제가 아니라 `unread`로 처리합니다.
+  - 지나갈 수 있는 실패(5xx, 네트워크, 429가 계속됨, 중간의 차단 페이지): 그 팀의 `vercel.project`가 `partial`이 되어 이전 값이 채워집니다.
+  - 응답에 환경변수 목록이 없으면 `unread: ["environment variables"]`. 보호 설정이 응답에 없으면 `deployment_protection`을 두지 않습니다("꺼짐"이 아님).
+  - 한도: 팀 200개, 팀당 프로젝트 2,000개(넘으면 `partial`에 한도를 적음), 프로젝트당 도메인 300개·환경변수 2,000개(넘으면 일부만 읽지 않고 `unread`).
+  - 4xx는 본문이 Vercel의 오류 객체(`{"error":{"code":…}}`)일 때만 거부로 봅니다. 아니면 `ErrNotAPI`(지나갈 수 있는 실패). 오류 문구는 상태 코드로 만들고, 응답의 문구와 code는 옮기지 않습니다. `invalidToken: true`이면 "API가 토큰이 유효하지 않다고 함"이라는 고정 문구를 붙이고 더 요청하지 않습니다. 429는 `Retry-After`(없으면 `X-RateLimit-Reset`)만큼, 최대 30초씩 세 번까지 기다립니다.
+- **연결은 수집기가 만들지 않습니다.** `pkg/components`의 규칙이 스냅샷 전체에서 만듭니다(양쪽을 다른 스캔이 읽어도 합친 스냅샷에서 연결됨).
+
+| 관계 | 조건 | derivation |
+|---|---|---|
+| 프로젝트 `built_from` 레포 | 프로젝트의 `git_provider`가 `github`이고 `repository`(`org/repo`)가 스캔한 레포의 ID(`gh:org/repo`)와 같음(대소문자 무시. root directory를 따로 스캔했으면 그 레포) | observed (`rule:git-link`) |
+| 프로젝트 `built_from` 레포 | 위에 해당하지 않고 레포 이름이 프로젝트 이름이나 `repository`의 마지막 부분과 같은 레포가 하나뿐 | inferred (`rule:name-match`, 기존 규칙) |
+| 레코드 `exposes` 프로젝트 | 레코드 이름이 프로젝트의 도메인이고 대상이 Vercel 주소(`cname.vercel-dns.com`, `*.vercel-dns-NNN.com`, `*.vercel.app`), 또는 대상이 프로젝트의 `*.vercel.app` 주소 | observed (`rule:host-match`) |
+| 레코드 `exposes` 프로젝트 | 레코드 이름이 프로젝트의 도메인이고 대상이 IP 주소뿐(apex의 A 레코드). 그 이름을 가진 프로젝트가 하나뿐이고 같은 host의 Ingress가 없을 때 | inferred (`rule:project-domain`) |
+| 배포 대상(`vercel`) `deploys` 프로젝트 | workflow가 있는 레포(`gh:org/repo`)에 연결된 프로젝트가 하나. 여럿이면 root directory가 배포 단계의 디렉터리와 같은 것. 그래도 정해지지 않으면 연결하지 않음(ambiguous) | inferred (`rule:deploy-target`) |
+
+- Vercel이 프로젝트마다 주는 A 레코드 IP는 프로젝트마다 달라서 알 수 없습니다. 그래서 IP를 가리키는 레코드는 이름만으로 잇고 inferred로 표시합니다. 다른 이름을 가리키는 CNAME(Vercel 주소가 아님)은 잇지 않습니다.
+- Vercel 사실이 없는 스냅샷에서 `vercel` 배포 대상은 이전처럼 "brioly가 읽지 않는 종류"로 남습니다.
+- **문서**: `architecture.md`에 Vercel 절(팀별 프로젝트 표), `tech-stack.md`에 프레임워크와 Node.js 버전, `version-support.md`에 프로젝트의 Node.js 버전(날짜는 Node.js 자체의 것이고, Vercel이 그 버전을 언제 내리는지는 표에 없다고 문서가 말함), `internet-exposure.md`에 프로젝트가 서비스되는 주소와 배포 보호. 다이어그램에는 Vercel 영역이 생기고 production 도메인이 있는 프로젝트로 인터넷에서 선이 갑니다.
+- **인터넷 노출 점검의 규칙**은 하나입니다: 배포 보호가 하나도 없는 프로젝트는 Low(preview 배포와 생성된 배포 주소가 주소를 아는 누구에게나 응답함). 보호 설정을 읽지 못한 프로젝트에는 적용하지 않습니다.
+- **변경 중요도**: 새 규칙은 없습니다. 프로젝트의 추가·삭제는 다른 워크로드처럼 medium(`significant-resource`), 속성 변경은 low(`structural`), 환경변수 이름 변경은 info입니다. high로 평가되는 Vercel 변경은 없습니다.
+- **범위 밖**: 배포와 로그, 방화벽 규칙, 배포 보호로 누가 로그인할 수 있는지, cron, 스토리지·통합, Vercel에 등록한 도메인과 Vercel DNS의 레코드, 사용량·결제.
