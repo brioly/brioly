@@ -15,9 +15,10 @@ import (
 //
 // The rules, outermost first:
 //
-//   - The internet is on the left, then Cloudflare, then the VPCs stacked
-//     in the order of their IDs with what is outside a VPC last, then (in
-//     some views) groups of what has no place in those. Everything is
+//   - The internet is on the left, then Cloudflare, then Vercel and the
+//     VPCs stacked (the VPCs in the order of their IDs) with what is
+//     outside them last, then (in some views) groups of what has no place
+//     in those. Everything is
 //     aligned to the top, so a box that grows pushes only what is below it
 //     in its own column and the columns to its right.
 //   - An area has up to three parts side by side, in the direction requests

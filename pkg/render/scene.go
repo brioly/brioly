@@ -225,7 +225,8 @@ func (b *sceneBuilder) area(a DiagramArea, keep func(id string) bool) *sceneNode
 }
 
 // areas puts a diagram's areas into the two columns every view has:
-// Cloudflare in front, then the VPCs with what is outside a VPC last.
+// Cloudflare in front, then Vercel and the VPCs with what is outside them
+// last.
 func (b *sceneBuilder) areas(d *SystemDiagram, keep func(id string) bool) (edge, rest []*sceneNode) {
 	var outside *sceneNode
 	for _, a := range d.Areas {
