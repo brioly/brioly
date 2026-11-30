@@ -63,6 +63,8 @@ type DeployStatus struct {
 var linkableTargets = map[string]bool{
 	"ecs_service": true, "lambda_function": true, "container_image": true, "kubernetes_workload": true,
 	"kubernetes_manifests": true, "cloudflare_worker": true, "cloudflare_pages_project": true,
+	// Only when Vercel was read: see DeployStatuses.
+	"vercel": true,
 }
 
 var ecrImage = regexp.MustCompile(`^(\d{12})\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?/(.+)$`)
@@ -77,12 +79,14 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 	clusterOf := map[string]string{}    // fact ID -> name of the cluster that holds or runs it
 	names, kinds := map[string]string{}, map[string]string{}
 	images := map[string][]string{} // image repository -> facts that run it
-	var manifests []facts.Fact
+	var manifests, projects []facts.Fact
 	for _, f := range s.Facts {
 		names[f.ID], kinds[f.ID] = f.Name, f.Kind
 		switch f.Kind {
 		case "code.deploy_target":
 			targets = append(targets, f)
+		case "vercel.project":
+			projects = append(projects, f)
 		case "aws.ecs.service", "aws.lambda.function", "cloudflare.worker", "cloudflare.pages_project":
 			byName[f.Kind+"\x00"+f.Name] = append(byName[f.Kind+"\x00"+f.Name], f)
 		case "k8s.workload":
@@ -116,8 +120,13 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 	if len(targets) == 0 {
 		return out
 	}
+	inWorkflow, inRepo := map[string]string{}, map[string]string{} // target -> workflow, workflow -> repository
 	for _, e := range s.Edges {
 		switch {
+		case e.Type == facts.EdgeContains && kinds[e.From] == "code.ci_workflow" && kinds[e.To] == "code.deploy_target":
+			inWorkflow[e.To] = e.From
+		case e.Type == facts.EdgeContains && kinds[e.From] == "code.repository" && kinds[e.To] == "code.ci_workflow":
+			inRepo[e.To] = e.From
 		case e.Type == facts.EdgeContains && kinds[e.From] == "aws.ecs.cluster":
 			clusterOf[e.To] = names[e.From]
 		case e.Type == facts.EdgeRunsOn && (kinds[e.To] == "aws.eks.cluster" || kinds[e.To] == "k8s.cluster"):
@@ -167,6 +176,41 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 			// A Cloudflare fact's region is the account it was read from.
 			found = stated(byName[kind+"\x00"+str(key)], "account", region)
 			st.Inferred = str("account") == ""
+		case typ == "vercel":
+			// A deploy with the Vercel CLI names no project: the project is
+			// in a file the CLI wrote or in a secret. What the workflow
+			// does say is which repository it runs in and in which
+			// directory, and a project says which repository it is
+			// connected to. Without a Vercel project in the snapshot there
+			// is nothing to look among.
+			if len(projects) == 0 {
+				st.State = DeployNotRead
+				break
+			}
+			if repo, ok := strings.CutPrefix(inRepo[inWorkflow[t.ID]], "gh:"); ok {
+				for _, p := range projects {
+					if attrString(p, "git_provider") == "github" && strings.EqualFold(attrString(p, "repository"), repo) {
+						found = append(found, p)
+					}
+				}
+			}
+			// Of several projects of one repository, the one built from the
+			// directory the deploy runs in.
+			if len(found) > 1 {
+				dir := str("path")
+				if dir == "." {
+					dir = "" // the repository's root, which a project has no root directory for
+				}
+				var at []facts.Fact
+				for _, p := range found {
+					if attrString(p, "root_directory") == dir {
+						at = append(at, p)
+					}
+				}
+				if len(at) > 0 {
+					found = at
+				}
+			}
 		case typ == "kubernetes_workload":
 			// What runs in a cluster that was read; failing that, what a
 			// manifest declares.

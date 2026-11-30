@@ -233,6 +233,13 @@ func Find(s *facts.Snapshot, at time.Time, table *Table) []Item {
 				product = "amazon-elasticache-redis"
 			}
 			add(f, "Cache", product, engine+" "+major, major)
+		case "vercel.project":
+			// The Node.js line a project builds and runs on ("22.x"). The
+			// dates are those of Node.js itself; when Vercel stops running
+			// a line is Vercel's to say and is not in the table.
+			if v := attr("node_version"); v != "" {
+				add(f, "Vercel project", "nodejs", "Node.js "+v, strings.TrimSuffix(v, ".x"))
+			}
 		case "code.dockerfile":
 			image := attr("final_base_image")
 			if image == "" || image == "scratch" {

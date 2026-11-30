@@ -203,9 +203,10 @@ func (d *differ) coverage() {
 	for key, was := range d.old.coverage {
 		now, ok := d.new.coverage[key]
 		// A place a collector finds by listing (a Cloudflare account or
-		// zone) that the new scan has no entry for was not read at all:
-		// what was in it is neither known to be there nor to be gone.
-		if !ok && was == facts.CoverageComplete && strings.HasPrefix(key, "cloudflare\x00") && strings.Split(key, "\x00")[2] != "" {
+		// zone, a Vercel team) that the new scan has no entry for was not
+		// read at all: what was in it is neither known to be there nor to
+		// be gone.
+		if !ok && was == facts.CoverageComplete && (strings.HasPrefix(key, "cloudflare\x00") || strings.HasPrefix(key, "vercel\x00")) && strings.Split(key, "\x00")[2] != "" {
 			now, ok = "not listed", true
 		}
 		if ok && was == facts.CoverageComplete && now != facts.CoverageComplete {

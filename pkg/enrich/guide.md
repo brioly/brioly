@@ -29,11 +29,12 @@ Name the basis in plain words, not by the rule's name. What each one means:
 
 - `rule:name-match`: exactly one repository has the name of the workload, of the image it runs, or of the repository the workload itself names as its source. The link rests on that name; brioly did not check that the code is what runs.
 - `rule:deploy-path`: a workflow of that repository deploys the workload or pushes the image it runs, so the repository is taken to be its code.
-- `rule:deploy-target`: a workflow names what it deploys (a service, function, workload or project), and one resource that was read has that name. The workflow does not state everything that would identify it (the account, the region or the cluster).
+- `rule:deploy-target`: a workflow names what it deploys (a service, function, workload or project), and one resource that was read has that name. The workflow does not state everything that would identify it (the account, the region or the cluster). A deploy with the Vercel CLI names no project at all: it is linked to the one Vercel project that is connected to the workflow's repository (of several, the one built from the directory the deploy runs in).
 - `rule:image-push`: a workflow pushes an image with the name of the image that runs, without stating which registry.
 - `rule:k8s-manifest-match`: a manifest in a repository declares a workload of the same kind, namespace and name as one running in a cluster. The manifest may not be what was applied.
 - `rule:k8s-service-tag`: the tags on a load balancer name a Kubernetes Service and cluster, and one manifest declares a Service of that name. Nothing read from the cluster's API confirms it.
 - `rule:ingress-host`: a DNS record has the host name an Ingress serves. The record's target matches nothing brioly read.
+- `rule:project-domain`: a DNS record has a host name a Vercel project is served on. The record points at an IP address, which brioly cannot tie to Vercel or to anything else it read.
 - `rule:service-name`: a tunnel routes to the in-cluster name of a Service, and one cluster that was read has a Service of that name. The name does not say which cluster the tunnel runs in.
 
 For an inferred connection with no basis, or with one that is not in this list, say only that brioly inferred the connection.

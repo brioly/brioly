@@ -25,6 +25,9 @@ const (
 	// RefCloudflare points at something in a Cloudflare account, by name:
 	// zones/example.com/dns_records/CNAME/api.example.com.
 	RefCloudflare = "cloudflare"
+	// RefVercel points at something in a Vercel account, by name:
+	// projects/web.
+	RefVercel = "vercel"
 )
 
 // Coverage statuses. Only CoverageComplete allows a missing fact to be treated

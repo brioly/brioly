@@ -485,6 +485,7 @@ func TestGuideExplainsEveryInferringRule(t *testing.T) {
 	for _, p := range []string{
 		components.ProducerNameMatch, components.ProducerDeployPath, components.ProducerDeployTarget, components.ProducerImagePush,
 		components.ProducerK8sManifestMatch, components.ProducerK8sServiceTag, components.ProducerIngressHost, components.ProducerServiceName,
+		components.ProducerProjectDomain,
 	} {
 		if !strings.Contains(guide, "- `"+p+"`: ") {
 			t.Errorf("guide.md does not explain %s", p)
@@ -492,7 +493,7 @@ func TestGuideExplainsEveryInferringRule(t *testing.T) {
 	}
 	// The rules are found in the source, so that a new one fails here
 	// until it is explained or listed as never inferring.
-	neverInferred := map[string]bool{components.ProducerHostMatch: true, components.ProducerDeployManifest: true}
+	neverInferred := map[string]bool{components.ProducerHostMatch: true, components.ProducerDeployManifest: true, components.ProducerGitLink: true}
 	files, err := filepath.Glob("../components/*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no source files of package components: %v", err)

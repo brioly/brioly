@@ -200,6 +200,8 @@ func (b *sceneBuilder) area(a DiagramArea, keep func(id string) bool) *sceneNode
 	case a.fact != "":
 		vpc := b.g.byID[a.fact]
 		box.name, box.stale = "VPC "+rawName(vpc), vpc.Stale
+	case a.ID == nodeID(vercelArea):
+		box.name = "Vercel"
 	}
 	box.id = b.unique(box.id)
 	for _, dn := range a.Nodes {

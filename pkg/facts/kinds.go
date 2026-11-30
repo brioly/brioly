@@ -329,6 +329,43 @@ var Kinds = map[string]Kind{
 		Anchor:     true,
 	},
 	"cloudflare.lb_pool": {Structural: []string{"enabled", "origins"}},
+
+	// ---- Vercel ----
+	// Read from the Vercel API (connector "vercel"). Nothing about a
+	// deployment is kept at all: no deployment IDs or addresses, commits,
+	// build times or states. The value of an environment variable is never
+	// kept, in any form: only its name.
+	"vercel.team": {Detail: []string{"team_name"}},
+	"vercel.project": {
+		// domains are the verified host names that serve production, the
+		// project's vercel.app address among them. redirects are those of
+		// them that only redirect ("example.com -> www.example.com").
+		// branch_domains are the verified host names tied to a Git branch or
+		// to a custom environment ("staging.example.com (branch staging)").
+		// The three are absent when the project's domains were not read.
+		//
+		// repository is the repository the project is linked to, as its Git
+		// provider names it ("acme/web"); git_provider says which provider.
+		// root_directory is the directory of that repository the project is
+		// built from, absent for the repository's root.
+		//
+		// deployment_protection lists what a visitor has to pass and for
+		// which deployments, as "kind:scope" with Vercel's own word for the
+		// scope ("vercel_authentication:all_except_custom_domains",
+		// "password:all", "trusted_ips:production", "passport:all"). Empty
+		// when none is on, absent when the API did not say.
+		//
+		// unread names the parts Vercel refused or brioly did not read for
+		// this project alone (see "unread" above).
+		Structural: []string{"domains", "redirects", "branch_domains", "repository", "git_provider", "production_branch", "root_directory",
+			"framework", "node_version", "deployment_protection", "unread"},
+		// env_keys are the names of the environment variables set for
+		// production; preview_env_keys and development_env_keys those of the
+		// other two targets; custom_env_keys those set for custom
+		// environments only.
+		Detail: []string{"unverified_domains", "function_regions", "env_keys", "preview_env_keys", "development_env_keys", "custom_env_keys"},
+		Anchor: true,
+	},
 }
 
 // DefaultLabelAllow lists the tag keys kept as labels (structural) by

@@ -42,6 +42,12 @@ const ProducerK8sServiceTag = "rule:k8s-service-tag"
 // runs in a cluster.
 const ProducerK8sManifestMatch = "rule:k8s-manifest-match"
 
+// ProducerGitLink marks built_from edges from a Vercel project to the
+// repository it is connected to. It is observed: the project's own
+// configuration names the repository by its full name on GitHub, and the
+// repository that was scanned has that name.
+const ProducerGitLink = "rule:git-link"
+
 // Rule reports whether producer is the name of one of this package's
 // rules. A snapshot that came from elsewhere can name any producer on an
 // edge; code that passes a producer on (to a model, see package enrich)
@@ -49,8 +55,8 @@ const ProducerK8sManifestMatch = "rule:k8s-manifest-match"
 func Rule(producer string) bool {
 	switch producer {
 	case ProducerNameMatch, ProducerK8sServiceTag, ProducerK8sManifestMatch,
-		ProducerHostMatch, ProducerIngressHost, ProducerServiceName,
-		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath:
+		ProducerHostMatch, ProducerIngressHost, ProducerServiceName, ProducerProjectDomain,
+		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath, ProducerGitLink:
 		return true
 	}
 	return false
@@ -68,6 +74,7 @@ var workloadKinds = map[string]bool{
 	"aws.ecs.service": true, "aws.lambda.function": true, "aws.autoscaling.group": true,
 	"aws.ec2.instance": true, "k8s.workload": true,
 	"cloudflare.worker": true, "cloudflare.pages_project": true,
+	"vercel.project": true,
 }
 
 // index is a lookup view of a snapshot.
@@ -420,11 +427,13 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 
 	// Repositories: linked to a workload when exactly one repository's name
 	// matches the workload's name or one of its image repositories.
-	repos := map[string][]string{} // short name -> repo fact IDs
+	repos := map[string][]string{}   // short name -> repo fact IDs
+	repoIDs := map[string][]string{} // repo fact ID in lower case -> repo fact IDs
 	for _, f := range s.Facts {
 		if f.Kind == "code.repository" {
 			short := strings.ToLower(path.Base(f.Name))
 			repos[short] = append(repos[short], f.ID)
+			repoIDs[strings.ToLower(f.ID)] = append(repoIDs[strings.ToLower(f.ID)], f.ID)
 		}
 	}
 	linked := map[string]bool{}
@@ -437,8 +446,19 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 		link := func(r, producer string) {
 			c.Members = append(c.Members, r)
 			linked[r] = true
+			typ := facts.Inferred
+			if producer == ProducerGitLink {
+				typ = facts.Observed
+			}
 			s.Edges = append(s.Edges, facts.NewEdge(facts.EdgeBuiltFrom, c.Anchor, r,
-				facts.Derivation{Type: facts.Inferred, Evidence: []string{c.Anchor, r}, Producer: producer}, nil))
+				facts.Derivation{Type: typ, Evidence: []string{c.Anchor, r}, Producer: producer}, nil))
+		}
+		// A Vercel project says which repository it is connected to. When
+		// that repository was scanned, it is the project's code, whatever
+		// else has a similar name.
+		if r := gitLinked(ix.byID[c.Anchor], repoIDs); r != "" {
+			link(r, ProducerGitLink)
+			continue
 		}
 		// The repository whose workflow pushes the image this component
 		// alone runs is its code, whatever the two are called.
@@ -521,10 +541,11 @@ func workloadNames(ix *index, c *facts.Component) []string {
 	for _, m := range c.Members {
 		f := ix.byID[m]
 		switch f.Kind {
-		case "aws.ecs.service", "aws.lambda.function", "k8s.workload", "cloudflare.worker", "cloudflare.pages_project":
+		case "aws.ecs.service", "aws.lambda.function", "k8s.workload", "cloudflare.worker", "cloudflare.pages_project", "vercel.project":
 			names[strings.ToLower(f.Name)] = true
 		}
-		// A Pages project names the repository it is built from.
+		// A Pages project names the repository it is built from, and so
+		// does a Vercel project.
 		if repo, _ := f.Attributes["repository"].(string); repo != "" {
 			names[strings.ToLower(path.Base(repo))] = true
 		}
@@ -548,6 +569,33 @@ func workloadNames(ix *index, c *facts.Component) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// gitLinked returns the scanned repository a Vercel project is connected
+// to, or "". The project names the repository as GitHub does
+// ("acme/web"), and a repository scanned from a checkout of GitHub has that
+// name in its ID. A project built from a directory of the repository is
+// linked to that directory when it was scanned by itself, otherwise to the
+// repository. Names on GitHub do not differ by case alone; two scanned
+// repositories that do are not told apart, and neither is linked.
+func gitLinked(project facts.Fact, repoIDs map[string][]string) string {
+	if project.Kind != "vercel.project" || attrString(project, "git_provider") != "github" {
+		return ""
+	}
+	repo := attrString(project, "repository")
+	if repo == "" {
+		return ""
+	}
+	id := strings.ToLower(facts.RepoID(path.Dir(repo), path.Base(repo)))
+	if dir := attrString(project, "root_directory"); dir != "" {
+		if found := repoIDs[id+"//"+strings.ToLower(dir)]; len(found) == 1 {
+			return found[0]
+		}
+	}
+	if found := repoIDs[id]; len(found) == 1 {
+		return found[0]
+	}
+	return ""
 }
 
 func stringList(v any) []string {

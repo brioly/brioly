@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/brioly/brioly/pkg/components"
 	"github.com/brioly/brioly/pkg/facts"
 )
 
@@ -117,6 +118,8 @@ func cloudflareTarget(f facts.Fact) string {
 		return "Pages project " + name
 	case "cloudflare.worker":
 		return "Worker " + name
+	case "vercel.project":
+		return "Vercel project " + name
 	case "k8s.ingress":
 		return "Kubernetes Ingress **" + mdEscape(strAttr(f, "namespace")+"/"+displayName(f)) + "**"
 	case "k8s.service":
@@ -137,6 +140,8 @@ func leadsTo(g *graph, from facts.Fact, edgeType string) []string {
 				s += " (inferred: the Ingress serves this host name)"
 			case "k8s.service":
 				s += " (inferred from the Service's name inside the cluster)"
+			case "vercel.project":
+				s += " (inferred: the project is served on this host name; the record points at an IP address)"
 			default:
 				s += " (inferred)"
 			}
@@ -371,6 +376,8 @@ func directReach(g *graph, rawByID map[string]facts.Fact, origin facts.Fact) (te
 		return "runs on Cloudflare", false, ""
 	case "cloudflare.tunnel":
 		return "not shown by a tunnel: it connects outward from the origin's network", false, ""
+	case "vercel.project":
+		return "runs on Vercel, which also serves it at the project's other addresses", false, ""
 	case "aws.elbv2.load_balancer":
 		if strAttr(origin, "scheme") != "internet-facing" {
 			return "the load balancer is not internet-facing", false, ""
@@ -416,8 +423,15 @@ func cloudflareExposure(g *graph, rawByID map[string]facts.Fact, add func(level,
 					at[a] = true
 				}
 			}
+			onVercel := false
+			for _, o := range origins {
+				onVercel = onVercel || o.Kind == "vercel.project"
+			}
 			var unknown []string
 			for _, t := range listAttr(rawByID[rec.ID], "targets") {
+				if onVercel && components.VercelAddress(t) {
+					continue // the address Vercel gave the project: the link says where it leads
+				}
 				if !placeholder(t) && !at[t] && !at[strings.TrimPrefix(t, "dualstack.")] {
 					unknown = append(unknown, code(Escape(t)))
 				}

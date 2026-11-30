@@ -19,6 +19,7 @@ import (
 	"github.com/brioly/brioly/pkg/collect/cloudflare"
 	"github.com/brioly/brioly/pkg/collect/code"
 	"github.com/brioly/brioly/pkg/collect/kube"
+	"github.com/brioly/brioly/pkg/collect/vercel"
 	"github.com/brioly/brioly/pkg/components"
 	"github.com/brioly/brioly/pkg/facts"
 	"github.com/brioly/brioly/pkg/redact"
@@ -30,6 +31,7 @@ type Options struct {
 	AWS        *AWS
 	Kubernetes *Kubernetes
 	Cloudflare *Cloudflare
+	Vercel     *Vercel
 
 	// Collected are results the caller collected itself, for a source whose
 	// credentials it does not hand to Run (brioly Cloud reads Cloudflare
@@ -93,6 +95,16 @@ type Cloudflare struct {
 	Token string
 	// BaseURL replaces the address of the Cloudflare API (tests). It must
 	// be https or a loopback address.
+	BaseURL string
+}
+
+// Vercel reads what an access token can see of Vercel.
+type Vercel struct {
+	// Token is the access token. It is sent to the Vercel API only, and is
+	// not in the snapshot, in a log or in an error.
+	Token string
+	// BaseURL replaces the address of the Vercel API (tests). It must be
+	// https or a loopback address.
 	BaseURL string
 }
 
@@ -178,8 +190,8 @@ func Run(ctx context.Context, opts Options) (*facts.Snapshot, error) {
 
 // collectAll runs the collectors in order: repositories, the cloud account,
 // then the clusters, which link to what the cloud scan found, then
-// Cloudflare (its links to the rest are derived afterwards, by package
-// components).
+// Cloudflare and Vercel (their links to the rest are derived afterwards, by
+// package components).
 func collectAll(ctx context.Context, opts Options, logf func(string, ...any)) (*facts.Snapshot, error) {
 	var res collect.Result
 	for _, repo := range opts.Repos {
@@ -248,6 +260,27 @@ func collectAll(ctx context.Context, opts Options, logf func(string, ...any)) (*
 					where = " in " + cov.Region
 				}
 				logf("warning: Cloudflare: %s%s was not read in full (%s): %s", cov.Kind, where, cov.Status, cov.Detail)
+			}
+		}
+		res.Merge(r)
+	}
+	if v := opts.Vercel; v != nil {
+		client, err := vercel.NewClient(v.Token, vercel.ClientOptions{BaseURL: v.BaseURL})
+		if err != nil {
+			return nil, err
+		}
+		logf("scanning Vercel")
+		r := vercel.Collect(ctx, client, vercel.Options{})
+		// A token whose scope does not reach something does not stop the
+		// scan: say what was left unread, so that it is not only in the
+		// documents.
+		for _, cov := range r.Coverage {
+			if cov.Status != facts.CoverageComplete {
+				where := ""
+				if cov.Region != "" && cov.Region != facts.AnyRegion {
+					where = " in " + cov.Region
+				}
+				logf("warning: Vercel: %s%s was not read in full (%s): %s", cov.Kind, where, cov.Status, cov.Detail)
 			}
 		}
 		res.Merge(r)

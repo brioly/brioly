@@ -187,6 +187,12 @@ func snapshot(ctx context.Context, cfg *config.Config, stderr io.Writer) (*facts
 			fmt.Fprintf(stderr, "note: reading Cloudflare from the address in %s, not from the Cloudflare API\n", cloudflareURLEnv)
 		}
 	}
+	if v := cfg.Sources.Vercel; v != nil {
+		opts.Vercel = &scan.Vercel{Token: v.APIToken, BaseURL: os.Getenv(vercelURLEnv)}
+		if opts.Vercel.BaseURL != "" {
+			fmt.Fprintf(stderr, "note: reading Vercel from the address in %s, not from the Vercel API\n", vercelURLEnv)
+		}
+	}
 	return scan.Run(ctx, opts)
 }
 
@@ -194,6 +200,9 @@ func snapshot(ctx context.Context, cfg *config.Config, stderr io.Writer) (*facts
 // against a stand-in. The API token is sent to that address, so it must be
 // https or a loopback address.
 const cloudflareURLEnv = "BRIOLY_CLOUDFLARE_API_URL"
+
+// vercelURLEnv does the same for the Vercel API.
+const vercelURLEnv = "BRIOLY_VERCEL_API_URL"
 
 func saveHistory(dir, outputDir string, snap *facts.Snapshot) error {
 	raw, err := os.ReadFile(filepath.Join(outputDir, render.FactsFile))

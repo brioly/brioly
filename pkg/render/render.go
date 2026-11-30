@@ -217,6 +217,7 @@ func Architecture(g *graph, diagram string) string {
 	}
 
 	writeCompute(&b, g)
+	writeVercel(&b, g)
 	writeData(&b, g)
 	writeMessaging(&b, g)
 	writeRoles(&b, g)
@@ -653,7 +654,7 @@ func byPriority(rules []facts.Fact) []facts.Fact {
 
 // platforms are the places a component can run, in the order their tables
 // are written.
-var platforms = []string{"AWS", "Cloudflare", "Code"}
+var platforms = []string{"AWS", "Cloudflare", "Vercel", "Code"}
 
 // platformKubernetes is where a component runs whose resource is a
 // Kubernetes workload; such components have no table of their own.
@@ -670,6 +671,8 @@ func platform(anchor facts.Fact) string {
 		return "Code"
 	case strings.HasPrefix(anchor.Kind, "cloudflare."):
 		return "Cloudflare"
+	case strings.HasPrefix(anchor.Kind, "vercel."):
+		return "Vercel"
 	default:
 		return "AWS"
 	}
