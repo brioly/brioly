@@ -62,13 +62,13 @@ sources:
   # cloudflare:
   #   api_token: ${CLOUDFLARE_API_TOKEN}
 
-  # Optional: Vercel. Teams, projects, the domains each project is served
-  # on, the repository it is connected to and the names (never the values)
-  # of its environment variables. Vercel has no read-only tokens: scope the
-  # token to one team and give it an expiration; the README, section
-  # "Vercel", lists the three GET requests brioly sends with it. Keep the
-  # token out of this file: set VERCEL_TOKEN in your environment or in
-  # ~/.brioly/credentials.
+  # Optional: Vercel. Teams, projects, the domains assigned to each project,
+  # the repository it is connected to and the names (never the values) of
+  # its environment variables. Vercel has no read-only tokens: scope the
+  # token to the one team you want documented and give it an expiration;
+  # the README, section "Vercel", lists the three GET requests brioly sends
+  # with it. Keep the token out of this file: set VERCEL_TOKEN in your
+  # environment or in ~/.brioly/credentials.
   # vercel:
   #   api_token: ${VERCEL_TOKEN}
 
