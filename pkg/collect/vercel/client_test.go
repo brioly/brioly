@@ -87,8 +87,9 @@ func TestTheTokenIsOnlyInTheHeader(t *testing.T) {
 	}
 }
 
-// Whatever an answer or a failure says, an error never carries the token
-// or the identifiers in the address.
+// Whatever an answer or a failure says, an error never carries the token,
+// the identifiers in the address, or the address itself in any form: not
+// with its scheme, and not as the host and port that were dialled.
 func TestErrorsCarryNeitherTokenNorAddress(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusForbidden)
@@ -101,9 +102,11 @@ func TestErrorsCarryNeitherTokenNorAddress(t *testing.T) {
 	if !errors.Is(err, ErrDenied) {
 		t.Fatalf("a 403 with the API's error body gave %v", err)
 	}
+	hostPort := strings.TrimPrefix(srv.URL, "http://")
+	_, port, _ := net.SplitHostPort(hostPort)
 	check := func(err error) {
 		t.Helper()
-		for _, never := range []string{clientToken, "prj_0000000000000000abcd", "team_00000000000000001234", "\n", srv.URL, "bad header", "second line"} {
+		for _, never := range []string{clientToken, "prj_0000000000000000abcd", "team_00000000000000001234", "\n", srv.URL, hostPort, "127.0.0.1", port, "bad header", "second line"} {
 			if strings.Contains(err.Error(), never) {
 				t.Errorf("error carries %q: %v", never, err)
 			}
@@ -120,7 +123,28 @@ func TestErrorsCarryNeitherTokenNorAddress(t *testing.T) {
 		t.Fatal("no error from a closed server")
 	}
 	check(err)
+	if want := "vercel: GET " + what + ": the connection was refused"; err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+	// Failures whose own text names a host, a proxy or an address: none of
+	// it is repeated, and each is a failure that may pass.
+	for want, cause := range map[string]error{
+		"the host name of the API could not be resolved": &net.DNSError{Err: "no such host", Name: "api.example.test", Server: "192.0.2.53:53", IsNotFound: true},
+		"the request timed out":                          &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("192.0.2.1"), Port: 443}, Err: context.DeadlineExceeded},
+		"the connection failed":                          errors.New("proxyconnect tcp: dial tcp 192.0.2.9:3128: no route to host for " + clientToken),
+	} {
+		c.http.Transport = failing{cause}
+		_, err = c.Get(context.Background(), what, path)
+		if err == nil || stable(err) || err.Error() != "vercel: GET "+what+": "+want {
+			t.Errorf("error = %v, want %q", err, want)
+		}
+	}
 }
+
+// failing is a transport on which every request fails with err.
+type failing struct{ err error }
+
+func (f failing) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
 
 func TestClientWaitsWhenRateLimited(t *testing.T) {
 	var n atomic.Int32
@@ -164,9 +188,10 @@ func TestClientWaitsWhenRateLimited(t *testing.T) {
 	}
 }
 
-// The two forms of pagination the API has, a list that is answered whole,
-// and lists that do not behave: none is read for ever, and none that did
-// not end is taken for the whole.
+// The two forms of pagination the API has (a time goes back as "until", a
+// continuation token as "from"), a list that is answered whole, and lists
+// that do not behave: none is read for ever, and none that did not end is
+// taken for the whole.
 func TestListFollowsPagesAndStops(t *testing.T) {
 	var calls atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -194,23 +219,29 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 			default:
 				t.Errorf("from = %q", q.Get("from"))
 			}
-		case "/tokens-until": // a continuation token that the list takes as until, and ignores as from
-			switch {
-			case q.Get("until") == "TOKEN":
-				w.Write([]byte(`{"teams":[{"id":"b"}],"pagination":{"count":1,"next":null}}`))
-			default:
-				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":"TOKEN"}}`))
+		case "/repeats": // "from" does not move the list: the same page again
+			if q.Get("until") != "" {
+				// What a list that takes the token as "until" might answer:
+				// nothing, and no next page. Asking this way would end the
+				// list two items in and call it whole.
+				t.Errorf("a continuation token was sent as until")
+				w.Write([]byte(`{"teams":[],"pagination":{"count":0,"next":null}}`))
+				return
 			}
-		case "/tokens-strict": // likewise, and it does not accept from at all
-			switch {
-			case q.Get("from") != "":
+			w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":"TOKEN"}}`))
+		case "/repeats-and-ends": // the same page again, this time saying it is the last
+			if q.Get("from") == "" {
+				w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":"TOKEN"}}`))
+			} else {
+				w.Write([]byte(`{"teams":[{"id":"a"},{"id":"b"}],"pagination":{"count":2,"next":null}}`))
+			}
+		case "/refuses-token": // the next page is not accepted
+			if q.Get("from") != "" {
 				w.WriteHeader(http.StatusBadRequest)
 				w.Write([]byte(`{"error":{"code":"bad_request","message":"Invalid from"}}`))
-			case q.Get("until") == "TOKEN":
-				w.Write([]byte(`{"teams":[{"id":"b"}],"pagination":{"count":1,"next":null}}`))
-			default:
-				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":"TOKEN"}}`))
+				return
 			}
+			w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":"TOKEN"}}`))
 		case "/exact": // a last page that is empty
 			if q.Get("until") == "" {
 				w.Write([]byte(`{"teams":[{"id":"a"}],"pagination":{"count":1,"next":9,"prev":null}}`))
@@ -248,13 +279,16 @@ func TestListFollowsPagesAndStops(t *testing.T) {
 	read := func(path string, max int) ([]team, error) {
 		return list(context.Background(), c, path, path, "teams", max, func(t team) string { return t.ID })
 	}
-	for path, want := range map[string]int{"/times": 3, "/tokens": 2, "/tokens-until": 2, "/tokens-strict": 2, "/exact": 1, "/whole": 2, "/null": 0, "/small": 2} {
+	for path, want := range map[string]int{"/times": 3, "/tokens": 2, "/exact": 1, "/whole": 2, "/null": 0, "/small": 2} {
 		items, err := read(path, 10)
 		if err != nil || len(items) != want {
 			t.Errorf("%s: %d items, err %v; want %d", path, len(items), err, want)
 		}
 	}
-	for _, path := range []string{"/same", "/odd", "/other", "/text"} {
+	// None of these is ever a list that was read: a page that repeats, with
+	// or without a next page, a next page that is not accepted, and answers
+	// that are not the list.
+	for _, path := range []string{"/same", "/repeats", "/repeats-and-ends", "/refuses-token", "/odd", "/other", "/text"} {
 		items, err := read(path, 10)
 		if err == nil || items != nil || stable(err) || isLimit(err) {
 			t.Errorf("%s: %d items, err %v; want no items and a failure that may pass", path, len(items), err)
@@ -326,9 +360,11 @@ func TestOnlyTheAPIsOwnAnswerIsARefusal(t *testing.T) {
 				t.Errorf("%s (%d): errors.Is(%v) = %v; the error is %v", tc.name, tc.status, kind, got, err)
 			}
 		}
-		// Only the API's own refusals stay the same until someone changes
-		// something. The rest may pass, and earlier facts are kept.
-		if stable(err) != (tc.want != ErrNotAPI) {
+		// Only the API's own refusals (no access, no such thing) stay the
+		// same until someone changes something. A request that is not
+		// accepted is not a refusal, and the rest may pass: earlier facts
+		// are kept.
+		if stable(err) != (tc.want != ErrNotAPI && tc.want != ErrRejected) {
 			t.Errorf("%s: stable = %v", tc.name, stable(err))
 		}
 		for _, never := range []string{"blocked", "Not authorized", "Project not found", "forbidden", "not_found", "Invalid limit", "Attention"} {
@@ -450,7 +486,7 @@ func TestWhatIsDecodedHasNoPlaceForAValue(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprintf("%+v", v); got != "{Key:API_KEY Target:[production]}" {
+	if got := fmt.Sprintf("%+v", v); got != "{Key:API_KEY Target:{list:[production] known:true} CustomEnvironmentIDs:[]}" {
 		t.Errorf("an environment variable decodes to %s", got)
 	}
 	var l link

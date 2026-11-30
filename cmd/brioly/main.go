@@ -113,6 +113,12 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		cfg.Output, _ = filepath.Abs(*outDir)
 	}
 
+	// Before any request is sent: an address for the Vercel API that the
+	// token must not go to stops the run here.
+	if _, err := vercelBaseURL(cfg); err != nil {
+		return err
+	}
+
 	// The dates version-support.md is made from are read from brioly.io
 	// before anything is scanned: without them the documents would be
 	// incomplete, so the run stops here and says why. The request carries
@@ -156,6 +162,12 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 // snapshot scans the configured sources and returns a finalized snapshot
 // with secrets masked and components built.
 func snapshot(ctx context.Context, cfg *config.Config, stderr io.Writer) (*facts.Snapshot, error) {
+	// Checked before anything is read: no request of this scan is sent
+	// when the address for the Vercel API is not one the token may go to.
+	vercelBase, err := vercelBaseURL(cfg)
+	if err != nil {
+		return nil, err
+	}
 	reg, err := components.LoadRegistry(cfg.Components)
 	if err != nil {
 		return nil, err
@@ -188,8 +200,8 @@ func snapshot(ctx context.Context, cfg *config.Config, stderr io.Writer) (*facts
 		}
 	}
 	if v := cfg.Sources.Vercel; v != nil {
-		opts.Vercel = &scan.Vercel{Token: v.APIToken, BaseURL: os.Getenv(vercelURLEnv)}
-		if opts.Vercel.BaseURL != "" {
+		opts.Vercel = &scan.Vercel{Token: v.APIToken, BaseURL: vercelBase}
+		if vercelBase != "" {
 			fmt.Fprintf(stderr, "note: reading Vercel from the address in %s, not from the Vercel API\n", vercelURLEnv)
 		}
 	}
@@ -201,8 +213,28 @@ func snapshot(ctx context.Context, cfg *config.Config, stderr io.Writer) (*facts
 // https or a loopback address.
 const cloudflareURLEnv = "BRIOLY_CLOUDFLARE_API_URL"
 
-// vercelURLEnv does the same for the Vercel API.
+// vercelURLEnv replaces the address of the Vercel API with a stand-in on
+// this machine, for tests. A Vercel token can write, so unlike the
+// Cloudflare address this one may only be a loopback address: the token is
+// never sent to another host because a variable says so.
 const vercelURLEnv = "BRIOLY_VERCEL_API_URL"
+
+// vercelBaseURL returns the address in vercelURLEnv when Vercel is a source
+// and the variable is set, after checking that it is a loopback address.
+// The error does not repeat the value: an address can carry credentials.
+func vercelBaseURL(cfg *config.Config) (string, error) {
+	v := os.Getenv(vercelURLEnv)
+	if cfg.Sources.Vercel == nil || v == "" {
+		return "", nil
+	}
+	u, err := url.Parse(v)
+	loopback := err == nil && (u.Hostname() == "localhost" || u.Hostname() == "127.0.0.1" || u.Hostname() == "::1")
+	if !loopback || u.User != nil || u.Scheme != "http" && u.Scheme != "https" {
+		return "", fmt.Errorf("%s is set to an address that is not on this machine. It is for tests against a stand-in on localhost; "+
+			"the Vercel token is not sent anywhere but to the Vercel API. Unset it to read Vercel", vercelURLEnv)
+	}
+	return v, nil
+}
 
 func saveHistory(dir, outputDir string, snap *facts.Snapshot) error {
 	raw, err := os.ReadFile(filepath.Join(outputDir, render.FactsFile))

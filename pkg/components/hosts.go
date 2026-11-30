@@ -29,11 +29,10 @@ const (
 	// Service named by its in-cluster DNS name. It is inferred: the name
 	// does not say which cluster the tunnel runs in.
 	ProducerServiceName = "rule:service-name"
-	// ProducerProjectDomain marks a link from a DNS record to a Vercel
-	// project that is served on the record's name, when the record's own
-	// target is not an address the scan can tie to Vercel (an IP address
-	// at the top of a zone). It is inferred: the name is all the two have
-	// in common.
+	// ProducerProjectDomain marks a link from a DNS record to the Vercel
+	// project that the record's name is assigned to, when the record points
+	// at IP addresses, which the scan cannot tie to Vercel (as at the top
+	// of a zone). It is inferred: the name is all the two have in common.
 	ProducerProjectDomain = "rule:project-domain"
 )
 
@@ -85,6 +84,28 @@ func attrString(f facts.Fact, key string) string {
 	return s
 }
 
+// count returns how many of ids are in set.
+func count(ids []string, set map[string]bool) int {
+	n := 0
+	for _, id := range ids {
+		if set[id] {
+			n++
+		}
+	}
+	return n
+}
+
+// without returns ids without those in set.
+func without(ids []string, set map[string]bool) []string {
+	var out []string
+	for _, id := range ids {
+		if !set[id] {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // addresses reports whether every target of a record is an IP address, and
 // there is one.
 func addresses(targets []string) bool {
@@ -128,7 +149,8 @@ func linkHosts(s *facts.Snapshot) {
 	endpoints, names := map[string][]string{}, map[string][]string{}
 	ingressHosts := map[string][]string{}
 	routeHosts := map[string][]string{}     // exact host of a Worker route -> Workers
-	projectDomains := map[string][]string{} // host name a Vercel project is served on -> projects
+	projectDomains := map[string][]string{} // host name assigned to a Vercel project -> projects
+	isProject := map[string]bool{}          // Vercel project facts
 	services := map[string][]string{}       // "namespace/name" of Services read from a cluster
 	var later []facts.Fact                  // facts that only claim an address nothing else has
 	for _, f := range s.Facts {
@@ -174,9 +196,10 @@ func linkHosts(s *facts.Snapshot) {
 				names[d] = append(names[d], f.ID)
 			}
 		case "vercel.project":
-			// The verified host names the project is served on, those of a
+			// The verified host names assigned to the project, those of a
 			// branch or an environment among them. Its address under
 			// vercel.app is also where a record can point.
+			isProject[f.ID] = true
 			for _, d := range stringList(attr(f, "domains")) {
 				projectDomains[d] = append(projectDomains[d], f.ID)
 				if strings.HasSuffix(d, ".vercel.app") {
@@ -269,9 +292,22 @@ func linkHosts(s *facts.Snapshot) {
 		if !HostRecord(r) {
 			continue // mail, delegation and validation records lead to no workload
 		}
+		// The Vercel projects the record's name is assigned to. With one,
+		// that project is where the name leads at Vercel. With more than
+		// one the name does not say which, and the record is linked to no
+		// project, whatever it points at.
+		projects := projectDomains[strings.ToLower(r.Name)]
 		found := false
 		for _, t := range stringList(attr(r, "targets")) {
-			found = observed(facts.EdgeExposes, r.ID, at(t)) || found
+			to := at(t)
+			// A target under vercel.app is the address of a project. Vercel
+			// answers a request by the name it was asked for, so the owner
+			// of the address is where the record leads only when no project
+			// is assigned the record's own name.
+			if owners := count(to, isProject); owners > 0 && (len(projects) > 0 || owners > 1) {
+				to = without(to, isProject)
+			}
+			found = observed(facts.EdgeExposes, r.ID, to) || found
 			// An alias to S3's website address serves the bucket that is
 			// named like the record.
 			if s3Website.MatchString(hostOnly(t)) {
@@ -285,11 +321,9 @@ func linkHosts(s *facts.Snapshot) {
 		if proxied, _ := attr(r, "proxied").(bool); proxied {
 			observed(facts.EdgeExposes, r.ID, routeHosts[strings.ToLower(r.Name)])
 		}
-		// A Vercel project is served on the record's name. When the record
-		// also points at Vercel, both sides say it: the project claims the
-		// name and the record sends the name to Vercel.
-		projects := projectDomains[strings.ToLower(r.Name)]
-		if len(projects) > 0 {
+		// The record's name is assigned to one project and the record
+		// points at Vercel: both sides say it.
+		if len(projects) == 1 {
 			for _, t := range stringList(attr(r, "targets")) {
 				if VercelAddress(t) {
 					found = observed(facts.EdgeExposes, r.ID, projects) || found
@@ -306,9 +340,9 @@ func linkHosts(s *facts.Snapshot) {
 		}
 		// The record points at IP addresses only, as at the top of a zone,
 		// which tie it to nothing that was read: the name is all the record
-		// and the project have in common. Linked when one project claims
-		// the name and no Ingress does. A record that points at another
-		// name says where it leads, and that is not the project.
+		// and the project have in common. Linked when the name is assigned
+		// to one project and no Ingress serves it. A record that points at
+		// another name says where it leads, and that is not the project.
 		if len(projects) == 1 && len(ingresses) == 0 && addresses(stringList(attr(r, "targets"))) {
 			links = append(links, link{facts.EdgeExposes, r.ID, projects[0], ProducerProjectDomain})
 		}

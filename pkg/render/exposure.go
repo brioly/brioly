@@ -280,8 +280,8 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	// And so for Vercel.
 	vercelLow, vercelNotCovered := "", ""
 	if hasVercel(raw) {
-		vercelLow = "; a Vercel project with no deployment protection at all (Vercel Authentication, a password, Trusted IPs or Passport)"
-		vercelNotCovered = "- Vercel beyond a project's domains and whether deployment protection is on: who may sign in through it, links and secrets that bypass it, the firewall and its rules, rewrites and redirects in a project's own configuration, and whether a domain's DNS points at Vercel when that DNS was not scanned.\n"
+		vercelLow = "; a Vercel project whose Vercel Authentication and password protection are both off, with no other protection reported on (Trusted IPs and Passport count only when the API reports them for the project: the finding says when it did not)"
+		vercelNotCovered = "- Vercel beyond the domains assigned to a project and the deployment protection the API reports for it: a kind of protection the API did not report, who may sign in through one that is on, links and secrets that bypass it, the firewall and its rules, rewrites and redirects in a project's own configuration, and whether a domain's DNS points at Vercel when that DNS was not scanned.\n"
 	}
 
 	// Likewise for S3, CloudFront, API Gateway and IAM roles: the rules and

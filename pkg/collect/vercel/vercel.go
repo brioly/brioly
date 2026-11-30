@@ -1,5 +1,5 @@
 // Package vercel collects what a company runs on Vercel from the Vercel
-// API: its teams, their projects, the domains each project is served on,
+// API: its teams, their projects, the domains assigned to each project,
 // the Git repository a project is linked to and the names of its
 // environment variables.
 //
@@ -15,9 +15,11 @@
 // do and what is asked for and kept here are different things:
 //
 //   - The list of projects carries every environment variable with its
-//     value (plain text or ciphertext). Only a variable's name and the
-//     targets it is set for are decoded; the value is never read out of the
-//     answer. The endpoints that return or decrypt a value are never called.
+//     value (plain text or ciphertext). The bytes of that answer are
+//     received; only a variable's name, the targets it is set for and
+//     whether it is set for a custom environment are decoded out of them,
+//     and a value is never decoded or kept. The endpoints that return or
+//     decrypt a value are never called.
 //   - The same list carries the project's latest deployments, its deploy
 //     hooks (addresses that start a deployment for whoever has them), the
 //     secrets that bypass deployment protection, and much else. None of it
@@ -63,10 +65,8 @@ const Connector = "vercel"
 // access token reads from the Vercel API. Within it, Source.Region says
 // where a fact was listed: empty for teams, the team's ID for projects.
 // Coverage is recorded per region, so that a team the token cannot read
-// says nothing about the other teams. A project read with a token that is
-// refused its team's list of projects (a token for one project) is a region
-// of its own, "<team ID>/<project ID>": it was read in full, and nothing is
-// known of the rest of its team.
+// says nothing about the other teams. The region of a project is always its
+// team, whatever the scope of the token it was read with.
 const Scope = "api.vercel.com"
 
 // AllRegions is the Region of a coverage entry that speaks for every team:
@@ -163,36 +163,48 @@ type link struct {
 	ProductionBranch         string `json:"productionBranch"`
 }
 
-// envVar decodes an environment variable's name and the targets it is set
-// for. Its value is in the same object, as plain text or as ciphertext
-// ("value", and in some answers "vsmValue", "legacyValue" and an encrypted
-// copy inside "internalContentHint"), and so is a comment someone wrote
-// about it. None of them is a field here: they never become a Go value.
+// envVar decodes an environment variable's name, the targets it is set for
+// and whether it is set for a custom environment. Its value is in the same
+// object, as plain text or as ciphertext ("value", and in some answers
+// "vsmValue", "legacyValue" and an encrypted copy inside
+// "internalContentHint"), and so is a comment someone wrote about it. None
+// of them is a field here: the bytes of the answer are received, and these
+// are never decoded out of them.
 type envVar struct {
 	Key    string  `json:"key"`
 	Target targets `json:"target"`
+	// The custom environments the variable is set for, by their IDs. Only
+	// whether there is one is used.
+	CustomEnvironmentIDs []string `json:"customEnvironmentIds"`
 }
 
 // targets is the list of targets a variable is set for. The API writes it
 // as a list or, for a single one, as a string.
-type targets []string
+type targets struct {
+	list []string
+	// known: the answer had the targets in one of those two forms.
+	known bool
+}
 
 func (t *targets) UnmarshalJSON(b []byte) error {
+	*t = targets{}
 	var list []string
-	if json.Unmarshal(b, &list) == nil {
-		*t = list
+	if strings.TrimSpace(string(b)) != "null" && json.Unmarshal(b, &list) == nil {
+		t.list, t.known = list, true
 		return nil
 	}
 	var one string
 	if json.Unmarshal(b, &one) == nil && one != "" {
-		*t = []string{one}
+		t.list, t.known = []string{one}, true
 	}
-	return nil // any other shape: no target is known
+	return nil // any other shape: the targets are not known
 }
 
 // protection decodes one kind of deployment protection: whether the answer
 // has it at all, and the deployments it covers. Whatever else the object
-// holds (the addresses of trusted IPs among it) is not read.
+// holds (the addresses of trusted IPs among it) is not read. The API has
+// more than one shape for a project, and not every shape has every kind: a
+// kind the answer does not have is not known, which is not "off".
 type protection struct {
 	// known: the answer said whether it is on.
 	known bool
@@ -264,9 +276,10 @@ func (r *reading) fail(err error, note string) {
 
 // stable reports whether an error is an answer that stays the same until
 // someone changes the token or its scope: the API refuses, or says there is
-// no such thing.
+// no such thing. A request the API does not accept (ErrRejected) is not
+// one: it says nothing about what the token may read.
 func stable(err error) bool {
-	return errors.Is(err, ErrDenied) || errors.Is(err, ErrNotFound) || errors.Is(err, ErrRejected) || errors.Is(err, errSkipped)
+	return errors.Is(err, ErrDenied) || errors.Is(err, ErrNotFound) || errors.Is(err, errSkipped)
 }
 
 // errSkipped is why something was not read when what it lives in could not
@@ -274,8 +287,9 @@ func stable(err error) bool {
 var errSkipped = errors.New("skipped")
 
 var (
-	errNothing = errors.New("the token sees no team and no project: nothing was read")
-	errShape   = errors.New("a team or a project in the answer has no usable identifier")
+	errNothing  = errors.New("the token sees no team and no project: nothing was read")
+	errShape    = errors.New("a team or a project in the answer has no usable identifier")
+	errUnlisted = errors.New("a project belongs to a team the list of teams does not name")
 )
 
 type covKey struct{ region, kind string }
@@ -288,6 +302,9 @@ type scan struct {
 	cov  map[covKey]*reading
 	// seen holds the fact IDs made so far.
 	seen map[string]bool
+	// teamsListed says the list of teams was read: a team that is not in
+	// it is then one the list should have named.
+	teamsListed bool
 }
 
 // at returns the coverage entry of a kind in a region, making it.
@@ -320,6 +337,7 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 		cov.fail(teamsErr, "")
 	} else {
 		cov.ok()
+		s.teamsListed = true
 		if limit != nil {
 			cov.fail(limit, "")
 			s.at(AllRegions, KindProject).fail(limit, "the projects of the other teams were not read")
@@ -327,7 +345,7 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 	}
 	sort.Slice(teams, func(i, j int) bool { return teams[i].ID < teams[j].ID })
 
-	visited, refused := 0, 0
+	visited := 0
 	for _, t := range teams {
 		if !identifier.MatchString(t.ID) {
 			cov.fail(errShape, "")
@@ -335,8 +353,10 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 		}
 		visited++
 		s.team(t)
-		if !s.projects(t.ID) {
-			refused++
+	}
+	for _, t := range teams {
+		if s.seen[TeamID(t.ID)] {
+			s.projects(t.ID)
 		}
 	}
 	switch {
@@ -344,18 +364,10 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 		// A token the API does not know gets this answer to every request.
 		s.at(AllRegions, KindProject).fail(teamsErr, "")
 	case visited == 0:
-		// No team is known: the token is for one project, or its teams
-		// could not be listed. Vercel then takes the team (and the project)
-		// from the token, and each project says which team it belongs to.
-		s.fromToken(teamsErr, false)
-	case refused == visited:
-		// Every team refused its projects. A token for one project is
-		// refused whatever names a team, and Vercel finds its project when
-		// none is named: ask once more that way.
-		s.fromToken(nil, true)
-	}
-	if visited > 0 && teamsErr != nil && !stable(teamsErr) {
-		s.at(AllRegions, KindProject).fail(teamsErr, "some teams may not have been read")
+		// No team is known: the teams could not be listed, or the list
+		// named none. Vercel then takes the team from the token, and each
+		// project says which team it belongs to.
+		s.fromToken(teamsErr)
 	}
 
 	keys := make([]covKey, 0, len(s.cov))
@@ -465,45 +477,35 @@ func (s *scan) team(t team) {
 	s.res.Facts = append(s.res.Facts, f)
 }
 
-// projects reads the projects of a team by the team's own list. It returns
-// false when the API refused the list.
-func (s *scan) projects(teamID string) bool {
+// projects reads the projects of a team the list of teams named.
+func (s *scan) projects(teamID string) {
 	cov := s.at(teamID, KindProject)
 	ps, err := list(s.ctx, s.api, "/v10/projects", "/v10/projects?teamId="+url.QueryEscape(teamID), "projects", maxProjects, func(p project) string { return p.ID })
 	if err != nil && !isLimit(err) {
 		cov.fail(err, "")
-		return !(stable(err) && !errors.Is(err, ErrInvalidToken))
+		return
 	}
 	cov.ok()
 	if err != nil {
 		cov.fail(err, "")
 	}
-	s.read(teamID, teamID, ps, false)
-	return true
+	s.read(teamID, teamID, ps)
 }
 
 // fromToken reads the projects the token reaches when no team is named:
-// Vercel then takes the team, and for a token of one project the project,
-// from the token. teamsErr is why the teams are not known, or nil.
-// afterRefusals says the teams were listed and every one of them refused
-// its projects; nothing but what is found is then recorded, since the
-// refusals already say the rest.
+// Vercel then takes the team from the token. teamsErr is why the teams are
+// not known, or nil when the list of teams named none.
 //
-// What such a list holds depends on the token, so it is not taken for all
-// the projects of a team. Each team in it is asked for its own list. When
-// that is given, it is the team's projects. When it is refused, the token
-// is for single projects: each is then read as a place of its own (its
-// region is "<team ID>/<project ID>"), read in full, beside the team's own
-// entry, which stays refused: what else the team holds is not known, and
-// what an earlier scan saw of it is kept.
-func (s *scan) fromToken(teamsErr error, afterRefusals bool) {
+// Each project says which team it belongs to, and that team is its region,
+// as it is for a project read through the list of teams. What the answer
+// holds of a team is taken as that team's projects: it is what this token
+// sees of the team, and brioly has no way to ask the token what its scope
+// is. A token that is narrowed therefore makes what fell out of its scope
+// look removed at the next scan.
+func (s *scan) fromToken(teamsErr error) {
 	// The entry for every team is made only when something is to be said
 	// of the teams this scan did not visit: it is never "complete".
-	all := func(err error, note string) {
-		if !afterRefusals {
-			s.at(AllRegions, KindProject).fail(err, note)
-		}
-	}
+	all := func(err error, note string) { s.at(AllRegions, KindProject).fail(err, note) }
 	ps, err := list(s.ctx, s.api, "/v10/projects", "/v10/projects", "projects", maxProjects, func(p project) string { return p.ID })
 	if err != nil && !isLimit(err) {
 		all(err, "")
@@ -522,7 +524,7 @@ func (s *scan) fromToken(teamsErr error, afterRefusals bool) {
 	if len(byTeam) == 0 && !odd {
 		// Empty lists from a token that reaches nothing are not the same
 		// as everything having been deleted.
-		if teamsErr == nil && !afterRefusals {
+		if teamsErr == nil {
 			s.at("", KindTeam).fail(errNothing, "")
 		}
 		all(errNothing, "")
@@ -534,10 +536,17 @@ func (s *scan) fromToken(teamsErr error, afterRefusals bool) {
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		if _, asked := s.cov[covKey{id, KindProject}]; !asked && s.projects(id) {
-			continue // the team's own list was read, or failed in a way that may pass
+		cov := s.at(id, KindProject)
+		cov.ok()
+		if err != nil {
+			// The list stopped at its limit: which team the rest is in is
+			// not known, so every team in it is partly read.
+			cov.fail(err, "")
 		}
-		s.read(id, "", byTeam[id], true)
+		s.read(id, "", byTeam[id])
+	}
+	if err != nil {
+		all(err, "")
 	}
 	// A list of teams that failed for a reason that may pass can hide teams
 	// this scan then never visits: what an earlier scan saw in them is kept.
@@ -554,23 +563,23 @@ type domainRead struct {
 
 // read makes the facts of a team's projects. teamParam is the team to name
 // in the requests for their domains, empty when Vercel takes it from the
-// token. single says the projects are not the team's own list but single
-// projects a token reaches: each is then a region of its own. A team whose
-// own fact exists holds its projects.
-func (s *scan) read(team, teamParam string, ps []project, single bool) {
+// token. A team whose own fact exists holds its projects.
+func (s *scan) read(team, teamParam string, ps []project) {
 	listed := s.seen[TeamID(team)]
-	// at returns the coverage entry a project is read under.
-	at := func(p project) *reading {
-		if single {
-			return s.at(team+"/"+p.ID, KindProject)
-		}
-		return s.at(team, KindProject)
-	}
+	cov := s.at(team, KindProject)
 	var kept []project
 	for _, p := range ps {
 		if !identifier.MatchString(p.ID) || text(p.Name) == "" {
-			s.at(team, KindProject).fail(errShape, "")
+			cov.fail(errShape, "")
 			continue
+		}
+		// A project of a team the list of teams did not name: that list is
+		// then not all of the teams, and a team missing from it is not a
+		// team that was deleted.
+		for _, t := range []string{team, p.AccountID} {
+			if s.teamsListed && identifier.MatchString(t) && !s.seen[TeamID(t)] {
+				s.at("", KindTeam).fail(errUnlisted, "")
+			}
 		}
 		if id := ProjectID(team, p.ID); !s.seen[id] {
 			s.seen[id] = true
@@ -603,12 +612,7 @@ func (s *scan) read(team, teamParam string, ps []project, single bool) {
 			continue
 		}
 		id := ProjectID(team, p.ID)
-		region := team
-		if single {
-			region = team + "/" + p.ID
-		}
-		at(p).ok()
-		f := s.fact(region, id, KindProject, text(p.Name), "projects/"+text(p.Name))
+		f := s.fact(team, id, KindProject, text(p.Name), "projects/"+text(p.Name))
 		s.describe(&f, p)
 		switch {
 		case r.err == nil:
@@ -621,7 +625,7 @@ func (s *scan) read(team, teamParam string, ps []project, single bool) {
 			unread(&f, "domains")
 		default:
 			// A failure that may pass: what an earlier scan knew is kept.
-			at(p).fail(r.err, "the domains of some projects were not read")
+			cov.fail(r.err, "the domains of some projects were not read")
 		}
 		s.res.Facts = append(s.res.Facts, f)
 		if listed {
@@ -671,19 +675,24 @@ func (s *scan) describe(f *facts.Fact, p project) {
 			}
 		}
 	}
-	// Said only when the answer says whether each of the two that every
-	// answer has is on: an answer without them does not mean "off".
-	if p.SSOProtection.known && p.PasswordProtection.known {
-		on := []string{}
-		for _, k := range []struct {
-			name string
-			p    protection
-		}{{"vercel_authentication", p.SSOProtection}, {"password", p.PasswordProtection}, {"trusted_ips", p.TrustedIPs}, {"passport", p.Passport}} {
-			if k.p.known && k.p.scope != "" {
-				on = append(on, k.name+":"+k.p.scope)
-			}
+	// One entry for every kind of protection the answer reports, on or
+	// off. A kind the answer does not have is in no entry: it is not known,
+	// and nothing is said of it.
+	var reported []string
+	for _, k := range []struct {
+		name string
+		p    protection
+	}{{"vercel_authentication", p.SSOProtection}, {"password", p.PasswordProtection}, {"trusted_ips", p.TrustedIPs}, {"passport", p.Passport}} {
+		switch {
+		case !k.p.known:
+		case k.p.scope == "":
+			reported = append(reported, k.name+":"+ProtectionOff)
+		default:
+			reported = append(reported, k.name+":"+k.p.scope)
 		}
-		f.Attributes["deployment_protection"] = on
+	}
+	if len(reported) > 0 {
+		f.Attributes["deployment_protection"] = reported
 	}
 	switch {
 	case p.Env == nil:
@@ -696,27 +705,43 @@ func (s *scan) describe(f *facts.Fact, p project) {
 	// Read, so each of the three targets has a list, empty or not: "none"
 	// and "not read" are different things.
 	byTarget := map[string][]string{"env_keys": {}, "preview_env_keys": {}, "development_env_keys": {}}
+	unplaced := false
 	for _, v := range *p.Env {
 		// A name that is not a variable's name is not kept: nothing but a
 		// name may come out of this object.
 		if !envName.MatchString(v.Key) {
 			continue
 		}
-		attr := "custom_env_keys"
-		for _, t := range v.Target {
+		placed := false
+		for _, t := range v.Target.list {
 			if a, ok := envTargets[t]; ok {
 				byTarget[a] = append(byTarget[a], v.Key)
-				attr = ""
+				placed = true
 			}
 		}
-		if attr != "" {
-			byTarget[attr] = append(byTarget[attr], v.Key)
+		switch {
+		case placed:
+		case v.Target.known && len(v.CustomEnvironmentIDs) > 0:
+			// Set for no standard target, and the answer names a custom
+			// environment it is set for.
+			byTarget["custom_env_keys"] = append(byTarget["custom_env_keys"], v.Key)
+		default:
+			// What it is set for is not something this program knows: it
+			// is put into no list, and the project says so.
+			unplaced = true
 		}
 	}
 	for attr, names := range byTarget {
 		f.Attributes[attr] = facts.SortedStrings(names)
 	}
+	if unplaced {
+		unread(f, "environment variables whose target is not known")
+	}
 }
+
+// ProtectionOff is the scope written for a kind of deployment protection
+// the API reports as off ("password:off").
+const ProtectionOff = "off"
 
 // envTargets are the attributes the names of a target's variables go to.
 var envTargets = map[string]string{"production": "env_keys", "preview": "preview_env_keys", "development": "development_env_keys"}

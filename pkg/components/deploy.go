@@ -80,9 +80,12 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 	names, kinds := map[string]string{}, map[string]string{}
 	images := map[string][]string{} // image repository -> facts that run it
 	var manifests, projects []facts.Fact
+	github := map[string]string{} // repository fact -> its name on GitHub, by its remote
 	for _, f := range s.Facts {
 		names[f.ID], kinds[f.ID] = f.Name, f.Kind
 		switch f.Kind {
+		case "code.repository":
+			github[f.ID] = onGitHub(f)
 		case "code.deploy_target":
 			targets = append(targets, f)
 		case "vercel.project":
@@ -187,7 +190,7 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 				st.State = DeployNotRead
 				break
 			}
-			if repo, ok := strings.CutPrefix(inRepo[inWorkflow[t.ID]], "gh:"); ok {
+			if repo := github[inRepo[inWorkflow[t.ID]]]; repo != "" {
 				for _, p := range projects {
 					if attrString(p, "git_provider") == "github" && strings.EqualFold(attrString(p, "repository"), repo) {
 						found = append(found, p)

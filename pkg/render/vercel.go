@@ -12,10 +12,10 @@ import (
 // snapshot has Vercel facts: a snapshot without them renders as it always
 // did.
 
-// protectionKinds names the kinds of deployment protection a project lists
-// in deployment_protection.
-var protectionKinds = map[string]string{
-	"vercel_authentication": "Vercel Authentication", "password": "a password", "trusted_ips": "Trusted IPs", "passport": "Passport",
+// protectionKinds are the kinds of deployment protection a project can
+// report in deployment_protection, in the order they are written.
+var protectionKinds = []struct{ key, name string }{
+	{"vercel_authentication", "Vercel Authentication"}, {"password", "password protection"}, {"trusted_ips", "Trusted IPs"}, {"passport", "Passport"},
 }
 
 // protectionScopes says in words which addresses a protection covers, by
@@ -28,31 +28,65 @@ var protectionScopes = map[string]string{
 	"production":                            "production only",
 }
 
-// protection says what visitors of a project have to pass. known is false
-// when the scan does not know; everywhere says a protection covers every
-// address, the production domains among them.
-func protection(p facts.Fact) (text string, known, everywhere bool) {
-	if value(p, "deployment_protection") == nil {
-		return "not known", false, false
-	}
-	var parts []string
+// protectionOff is the scope a project writes for a kind of protection the
+// API reports as off.
+const protectionOff = "off"
+
+// protected is what a project's deployment_protection says, kind by kind.
+// The API does not report every kind in every answer: a kind it did not
+// report is not known, and is never counted as off.
+type protected struct {
+	on          []string // "Vercel Authentication for …", per kind that is on
+	off         []string // names of the kinds reported off
+	notReported []string // names of the kinds the answer did not have
+	// everywhere: a kind that is on covers every address, the production
+	// domains among them.
+	everywhere bool
+	// open: Vercel Authentication and password protection are both
+	// reported off, and no kind is reported on.
+	open bool
+}
+
+func protectionOf(p facts.Fact) protected {
+	var out protected
+	scopes := map[string]string{}
 	for _, entry := range listAttr(p, "deployment_protection") {
 		kind, scope, _ := strings.Cut(unescape(entry), ":")
-		name, ok := protectionKinds[kind]
-		if !ok {
-			name = code(kind)
-		}
-		words, ok := protectionScopes[scope]
-		if !ok {
-			words = "scope " + code(scope)
-		}
-		everywhere = everywhere || scope == "all"
-		parts = append(parts, name+" for "+words)
+		scopes[kind] = scope
 	}
-	if len(parts) == 0 {
-		return "none", true, false
+	for _, k := range protectionKinds {
+		scope, reported := scopes[k.key]
+		switch {
+		case !reported:
+			out.notReported = append(out.notReported, k.name)
+		case scope == protectionOff:
+			out.off = append(out.off, k.name)
+		default:
+			words, ok := protectionScopes[scope]
+			if !ok {
+				words = "scope " + code(Escape(scope))
+			}
+			out.everywhere = out.everywhere || scope == "all"
+			out.on = append(out.on, k.name+" for "+words)
+		}
 	}
-	return strings.Join(parts, "; "), true, everywhere
+	out.open = len(out.on) == 0 && scopes["vercel_authentication"] == protectionOff && scopes["password"] == protectionOff
+	return out
+}
+
+// text writes what is known of a project's protection, and what is not.
+func (p protected) text() string {
+	var parts []string
+	if len(p.on) > 0 {
+		parts = append(parts, strings.Join(p.on, "; "))
+	}
+	if len(p.off) > 0 {
+		parts = append(parts, "off: "+strings.Join(p.off, ", "))
+	}
+	if len(p.notReported) > 0 {
+		parts = append(parts, "not reported by the API: "+strings.Join(p.notReported, ", "))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // builtFrom says where a project's code is: the repository its own
@@ -105,7 +139,7 @@ func vercelGroups(g *graph) (titles []string, groups map[string][]facts.Fact, te
 }
 
 // writeVercel renders the Vercel part of architecture.md: per team its
-// projects, what each is configured to be and where it is served.
+// projects, what each is configured to be and the domains assigned to it.
 func writeVercel(b *strings.Builder, g *graph) {
 	if len(g.kind("vercel.team"))+len(g.kind("vercel.project")) == 0 {
 		return
@@ -127,21 +161,20 @@ func writeVercel(b *strings.Builder, g *graph) {
 			b.WriteString("No project was read in this team.\n\n")
 			continue
 		}
-		b.WriteString("| Project | Framework | Node.js | Served on | Repository | Deployment protection | Source |\n|---|---|---|---|---|---|---|\n")
+		b.WriteString("| Project | Framework | Node.js | Domains | Repository | Deployment protection | Source |\n|---|---|---|---|---|---|---|\n")
 		var notes []string
 		for _, p := range projects {
-			text, _, _ := protection(p)
 			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(p)), dash(strAttr(p, "framework")), dash(strAttr(p, "node_version")),
-				readList(p, "domains"), mdEscape(builtFrom(p)), mdEscape(text), evidence(p))
+				readList(p, "domains"), mdEscape(builtFrom(p)), mdEscape(protectionOf(p).text()), evidence(p))
 			var more []string
 			if r := listAttr(p, "redirects"); len(r) > 0 {
 				more = append(more, "redirects: "+codeList(r))
 			}
 			if d := listAttr(p, "branch_domains"); len(d) > 0 {
-				more = append(more, "addresses of a branch or an environment: "+codeList(d))
+				more = append(more, "domains of a branch or an environment: "+codeList(d))
 			}
 			if d := listAttr(p, "unverified_domains"); len(d) > 0 {
-				more = append(more, "added but not verified, so not served: "+codeList(d))
+				more = append(more, "added but not verified, so not in use for the project: "+codeList(d))
 			}
 			if r := listAttr(p, "function_regions"); len(r) > 0 {
 				more = append(more, "functions run in "+codeList(r))
@@ -179,7 +212,9 @@ func writeVercel(b *strings.Builder, g *graph) {
 			b.WriteString(strings.Join(notes, "\n") + "\n\n")
 		}
 	}
-	b.WriteString("\"Served on\" lists the verified production domains, the project's `vercel.app` address among them. " +
+	b.WriteString("\"Domains\" lists the verified domains assigned to the project for production at Vercel, the project's `vercel.app` address among them. " +
+		"That is what Vercel answers for; whether a domain's DNS points at Vercel is known only where a DNS record that was read says so. " +
+		"The API does not report every kind of deployment protection for every project: a kind it did not report is listed as such, and is not taken to be off. " +
 		"The names of a project's environment variables are in facts.json, by the target they are set for; their values are never kept.\n\n")
 }
 
@@ -200,40 +235,43 @@ func hasVercel(s *facts.Snapshot) bool {
 
 // vercelExposure renders the lines of the exposure review's "What the
 // internet can reach" for Vercel projects, and reports the one finding
-// there is a rule for: a project without any deployment protection.
+// there is a rule for: a project whose Vercel Authentication and password
+// protection are both reported off, with no other kind reported on.
 func vercelExposure(g *graph, add func(level, what string, f facts.Fact), reached func(f facts.Fact, how string)) string {
 	var r strings.Builder
 	for _, p := range g.kind("vercel.project") {
-		text, known, everywhere := protection(p)
+		prot := protectionOf(p)
 		if value(p, "domains") == nil {
 			fmt.Fprintf(&r, "- Vercel project **%s**: its domains were not read — %s\n", displayName(p), evidence(p))
 		} else {
 			at := append(append([]string{}, listAttr(p, "domains")...), listAttr(p, "branch_domains")...)
-			line := fmt.Sprintf("- Vercel project **%s** is served at %s", displayName(p), orNone(codeEach(at)))
+			line := fmt.Sprintf("- Vercel project **%s** is assigned the domains %s", displayName(p), orNone(codeEach(at)))
 			switch {
-			case !known:
-				line += "; whether visitors have to sign in is not known"
-			case everywhere:
-				line += "; visitors have to pass deployment protection at every address (" + text + ")"
-			case text == "none":
-				line += "; no deployment protection"
+			case value(p, "deployment_protection") == nil:
+				line += "; its deployment protection was not reported"
+			case prot.everywhere:
+				line += "; visitors have to pass deployment protection at every address (" + prot.text() + ")"
 			default:
-				line += "; deployment protection: " + text
+				line += "; deployment protection: " + prot.text()
 			}
 			fmt.Fprintf(&r, "%s — %s\n", line, evidence(p))
 			if len(at) > 0 {
-				reached(p, "Vercel project served on its domains")
+				reached(p, "Vercel project with domains assigned")
 			}
 		}
-		if known && text == "none" {
-			add(levelLow, "Vercel project has no deployment protection: its preview deployments and the generated addresses of its deployments answer anyone who has the address", p)
+		if prot.open {
+			what := "Vercel project has neither Vercel Authentication nor password protection: its preview deployments and the generated addresses of its deployments answer anyone who has the address"
+			if len(prot.notReported) > 0 {
+				what += ", unless a protection the API did not report for it is on (" + strings.Join(prot.notReported, ", ") + ")"
+			}
+			add(levelLow, what, p)
 		}
 	}
 	return r.String()
 }
 
 // vercelLinks returns the lines the system diagram draws for Vercel: the
-// internet to every project that is served on a production domain. The
+// internet to every project that has a production domain assigned. The
 // line from a DNS zone to a project comes from the record that points at it
 // (cloudflareLinks). g must hold the snapshot as collected.
 func vercelLinks(g *graph, drawn map[string]bool) []diagramLink {

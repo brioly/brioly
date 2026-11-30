@@ -337,23 +337,29 @@ var Kinds = map[string]Kind{
 	// kept, in any form: only its name.
 	"vercel.team": {Detail: []string{"team_name"}},
 	"vercel.project": {
-		// domains are the verified host names that serve production, the
-		// project's vercel.app address among them. redirects are those of
-		// them that only redirect ("example.com -> www.example.com").
-		// branch_domains are the verified host names tied to a Git branch or
-		// to a custom environment ("staging.example.com (branch staging)").
-		// The three are absent when the project's domains were not read.
+		// domains are the verified host names assigned to the project for
+		// production at Vercel, the project's vercel.app address among them.
+		// That a name is assigned says Vercel answers for it when a request
+		// arrives there; whether the name's DNS points at Vercel is not
+		// something this list knows. redirects are those of them that only
+		// redirect ("example.com -> www.example.com"). branch_domains are
+		// the verified host names tied to a Git branch or to a custom
+		// environment ("staging.example.com (branch staging)"). The three
+		// are absent when the project's domains were not read.
 		//
-		// repository is the repository the project is linked to, as its Git
-		// provider names it ("acme/web"); git_provider says which provider.
-		// root_directory is the directory of that repository the project is
-		// built from, absent for the repository's root.
+		// repository is the repository the project is connected to, as its
+		// Git provider names it ("acme/web"); git_provider says which
+		// provider. root_directory is the directory of that repository the
+		// project is built from, absent for the repository's root.
 		//
-		// deployment_protection lists what a visitor has to pass and for
-		// which deployments, as "kind:scope" with Vercel's own word for the
-		// scope ("vercel_authentication:all_except_custom_domains",
-		// "password:all", "trusted_ips:production", "passport:all"). Empty
-		// when none is on, absent when the API did not say.
+		// deployment_protection has one entry for every kind of protection
+		// the API's answer reports, as "kind:scope": the scope is Vercel's
+		// own word for the deployments it covers, or "off"
+		// ("vercel_authentication:all_except_custom_domains",
+		// "password:off"). The kinds are vercel_authentication, password,
+		// trusted_ips and passport. The API does not report every kind in
+		// every answer: a kind without an entry is not known, which is not
+		// "off". Absent when the answer reports none.
 		//
 		// unread names the parts Vercel refused or brioly did not read for
 		// this project alone (see "unread" above).
@@ -361,8 +367,10 @@ var Kinds = map[string]Kind{
 			"framework", "node_version", "deployment_protection", "unread"},
 		// env_keys are the names of the environment variables set for
 		// production; preview_env_keys and development_env_keys those of the
-		// other two targets; custom_env_keys those set for custom
-		// environments only.
+		// other two targets; custom_env_keys those set for none of the three
+		// and, as the API says, for a custom environment. A variable whose
+		// targets the answer gives in no form that is known is in none of
+		// them, and unread says so.
 		Detail: []string{"unverified_domains", "function_regions", "env_keys", "preview_env_keys", "development_env_keys", "custom_env_keys"},
 		Anchor: true,
 	},

@@ -233,19 +233,22 @@ func TestDocuments(t *testing.T) {
 		"## Vercel\n\nProjects hosted on Vercel",
 		"### Team acme\n\n- Acme Inc — `teams/acme`",
 		"### Team acme-labs",
-		"| web | nextjs | 22.x | `example.com`, `web-acme.vercel.app`, `www.example.com` | `acme/web` (github), production branch `main` | Vercel Authentication for preview addresses and the generated addresses of deployments, not the production domains | `projects/web` |",
-		"| docs | docusaurus-2 | 20.x | `docs-acme.vercel.app`, `docs.example.com` | `acme/platform` (github), production branch `main`, directory `apps/docs` | none | `projects/docs` |",
+		"| web | nextjs | 22.x | `example.com`, `web-acme.vercel.app`, `www.example.com` | `acme/web` (github), production branch `main` | Vercel Authentication for preview addresses and the generated addresses of deployments, not the production domains; off: password protection, Trusted IPs, Passport | `projects/web` |",
+		// What the API did not report is said, and is not called off.
+		"| docs | docusaurus-2 | 20.x | `docs-acme.vercel.app`, `docs.example.com` | `acme/platform` (github), production branch `main`, directory `apps/docs` | off: Vercel Authentication, password protection; not reported by the API: Trusted IPs, Passport | `projects/docs` |",
+		"| playground | vite | 22.x | `playground-acme-labs.vercel.app` | — | off: Vercel Authentication, password protection, Trusted IPs, Passport | `projects/playground` |",
+		"\"Domains\" lists the verified domains assigned to the project for production at Vercel",
 		"| admin | — | 22.x | `admin.example.org` | `acme/tools/admin` (gitlab), production branch `release` |",
 		"redirects: `example.com -> www.example.com`",
-		"addresses of a branch or an environment: `qa.example.com (environment staging)`, `staging.example.com (branch staging)`",
-		"added but not verified, so not served: `pending.example.com`",
+		"domains of a branch or an environment: `qa.example.com (environment staging)`, `staging.example.com (branch staging)`",
+		"added but not verified, so not in use for the project: `pending.example.com`",
 		"functions run in `icn1`",
 		"DNS record **example.com** (inferred: it has the name of one of the project's domains and points at an IP address)",
 		"built from the scanned repository **web** (`https://github.com/acme/web`)",
 		"their values are never kept",
 		// The zone's table says where each record leads.
 		"| www<!-- -->.example.com | CNAME | Cloudflare proxy | `cname.vercel-dns.com` | Vercel project **web** |",
-		"Vercel project **web** (inferred: the project is served on this host name; the record points at an IP address)",
+		"Vercel project **web** (inferred: this host name is assigned to the project; the record points at an IP address)",
 		"| admin.example.org | CNAME | `cname.vercel-dns.com` | Vercel project **admin** |",
 	} {
 		if !strings.Contains(arch, want) {
@@ -283,24 +286,32 @@ func TestDocuments(t *testing.T) {
 
 	exposure := docs[render.ExposureFile]
 	for _, want := range []string{
-		"- Vercel project **web** is served at `example.com`, `web-acme.vercel.app`, `www.example.com`, `qa.example.com (environment staging)`, `staging.example.com (branch staging)`; deployment protection: Vercel Authentication for preview addresses",
-		"- Vercel project **docs** is served at `docs-acme.vercel.app`, `docs.example.com`; no deployment protection — `projects/docs`",
-		"- Vercel project **admin** is served at `admin.example.org`; visitors have to pass deployment protection at every address (",
-		"| Low | Vercel project has no deployment protection: its preview deployments and the generated addresses of its deployments answer anyone who has the address | docs | `projects/docs` |",
-		"a Vercel project with no deployment protection at all (Vercel Authentication, a password, Trusted IPs or Passport)",
-		"- Vercel beyond a project's domains and whether deployment protection is on:",
+		"- Vercel project **web** is assigned the domains `example.com`, `web-acme.vercel.app`, `www.example.com`, `qa.example.com (environment staging)`, `staging.example.com (branch staging)`; deployment protection: Vercel Authentication for preview addresses",
+		"- Vercel project **docs** is assigned the domains `docs-acme.vercel.app`, `docs.example.com`; deployment protection: off: Vercel Authentication, password protection; not reported by the API: Trusted IPs, Passport — `projects/docs`",
+		"- Vercel project **admin** is assigned the domains `admin.example.org`; visitors have to pass deployment protection at every address (",
+		// Every kind was reported, and every kind is off.
+		"| Low | Vercel project has neither Vercel Authentication nor password protection: its preview deployments and the generated addresses of its deployments answer anyone who has the address | playground | `projects/playground` |",
+		// Two kinds were not reported: the finding says which, and does not claim they are off.
+		"| Low | Vercel project has neither Vercel Authentication nor password protection: its preview deployments and the generated addresses of its deployments answer anyone who has the address, unless a protection the API did not report for it is on (Trusted IPs, Passport) | docs | `projects/docs` |",
+		"a Vercel project whose Vercel Authentication and password protection are both off, with no other protection reported on (Trusted IPs and Passport count only when the API reports them for the project: the finding says when it did not)",
+		"- Vercel beyond the domains assigned to a project and the deployment protection the API reports for it:",
 		// A proxied record that leads to a project: what can be said of going around the proxy.
-		"| www<!-- -->.example.com | Cloudflare proxy | Vercel project **web** | runs on Vercel, which also serves it at the project's other addresses |",
+		"| www<!-- -->.example.com | Cloudflare proxy | Vercel project **web** | runs on Vercel, which also answers for the project at its other domains |",
 	} {
 		if !strings.Contains(exposure, want) {
 			t.Errorf("internet-exposure.md lacks %q", want)
 		}
 	}
-	if n := strings.Count(exposure, "| Low | Vercel project has no deployment protection"); n != 2 {
+	if n := strings.Count(exposure, "| Low | Vercel project has neither"); n != 2 {
 		t.Errorf("%d findings about deployment protection, want 2 (docs and playground)", n)
 	}
-	if strings.Contains(exposure, "High") && strings.Contains(lineWith(exposure, " high, "), "0 high") == false {
-		t.Errorf("a high finding from Vercel facts: %s", lineWith(exposure, " high, "))
+	if !strings.Contains(exposure, "\n0 high, 0 medium, 2 low.\n") {
+		t.Errorf("findings: %s", lineWith(exposure, " high, "))
+	}
+	for _, never := range []string{"no deployment protection", "is served at", "Served on"} {
+		if strings.Contains(exposure+arch, never) {
+			t.Errorf("a document says %q", never)
+		}
 	}
 
 	diagram := docs[render.DiagramFile]
@@ -375,19 +386,78 @@ func TestDocumentsSayWhatWasNotRead(t *testing.T) {
 	}
 }
 
-// A token for one project: the project is written under its team's ID, and
-// the documents say the team itself was not read.
-func TestDocumentsOfAProjectScopedToken(t *testing.T) {
-	arch := documents(t, company(t, &fake{projectToken: true}))[render.ArchitectureFile]
+// When the teams are refused, the projects are written under their team's
+// ID, and the documents say the team itself was not read.
+func TestDocumentsWhenTheTeamsAreRefused(t *testing.T) {
+	arch := documents(t, company(t, &fake{teamToken: true}))[render.ArchitectureFile]
 	if !strings.Contains(arch, "### Team `"+teamAcme+"` (the team itself was not read)") || !strings.Contains(arch, "| web | nextjs |") {
 		t.Errorf("architecture.md:\n%s", arch[strings.Index(arch, "## Vercel"):])
 	}
 }
 
-// A snapshot without Vercel says nothing about Vercel that it did not say
-// before there was a Vercel source: the only mentions are the workflows'
-// own deploy steps, with the words they always had.
-func TestNothingAboutVercelWithoutVercel(t *testing.T) {
+// What the API did not report about a project's protection is never said
+// to be off, and never counted for the finding as if it were: the thin
+// shape of the answer has neither Trusted IPs nor Passport.
+func TestProtectionThatWasNotReportedIsNotCalledOff(t *testing.T) {
+	thin := func(sso, password any, more map[string]any) func(d *data) {
+		return func(d *data) {
+			p := d.projects[teamLabs][0] // playground
+			for _, key := range []string{"ssoProtection", "passwordProtection", "trustedIps", "passport"} {
+				delete(p, key)
+			}
+			if sso != "absent" {
+				p["ssoProtection"], p["passwordProtection"] = sso, password
+			}
+			for k, v := range more {
+				p[k] = v
+			}
+		}
+	}
+	finding := "| playground | `projects/playground` |"
+	cases := []struct {
+		name    string
+		change  func(d *data)
+		finding string // "" for none, else what the finding must say
+		line    string // in the list of what the internet can reach
+	}{
+		{"both reported off, the others not reported", thin(nil, nil, nil),
+			"unless a protection the API did not report for it is on (Trusted IPs, Passport)", "off: Vercel Authentication, password protection; not reported by the API: Trusted IPs, Passport"},
+		{"both off and Trusted IPs on", thin(nil, nil, map[string]any{"trustedIps": map[string]any{"deploymentType": "all", "addresses": []any{}}}),
+			"", "visitors have to pass deployment protection at every address (Trusted IPs for every address, production domains included; off: Vercel Authentication, password protection; not reported by the API: Passport)"},
+		{"both off and Passport on for previews", thin(nil, nil, map[string]any{"passport": map[string]any{"deploymentType": "preview", "connectorId": "c1"}}),
+			"", "deployment protection: Passport for preview addresses only; off: Vercel Authentication, password protection; not reported by the API: Trusted IPs"},
+		{"nothing reported at all", thin("absent", nil, nil), "", "its deployment protection was not reported"},
+		{"only Trusted IPs reported, off", thin("absent", nil, map[string]any{"trustedIps": nil}), "", "deployment protection: off: Trusted IPs; not reported by the API: Vercel Authentication, password protection, Passport"},
+		{"Vercel Authentication on", thin(map[string]any{"deploymentType": "all_except_custom_domains"}, nil, nil),
+			"", "deployment protection: Vercel Authentication for every address except the production domains; off: password protection; not reported by the API: Trusted IPs, Passport"},
+	}
+	for _, tc := range cases {
+		s, err := scan.Run(context.Background(), scan.Options{Collected: []collect.Result{collectFrom(t, &fake{change: tc.change})}, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exposure := documents(t, s)[render.ExposureFile]
+		got := lineWith(exposure, "| Low |", finding)
+		switch {
+		case tc.finding == "" && got != "":
+			t.Errorf("%s: a finding although the rule does not apply: %s", tc.name, got)
+		case tc.finding != "" && !strings.Contains(got, tc.finding):
+			t.Errorf("%s: finding %q, want it to say %q", tc.name, got, tc.finding)
+		}
+		if l := lineWith(exposure, "- Vercel project **playground**"); !strings.Contains(l, tc.line) {
+			t.Errorf("%s: %q, want it to say %q", tc.name, l, tc.line)
+		}
+	}
+}
+
+// A snapshot without Vercel facts does not mention Vercel in any document,
+// apart from the workflows' own deploy steps and the addresses in DNS
+// records, and a deploy with the Vercel CLI is described in the words it
+// always had. This checks for the word; that the documents of a snapshot
+// without Vercel are the same bytes as before the source existed was
+// checked by rendering stored snapshots with both versions, which a test in
+// this repository cannot do.
+func TestWithoutVercelFactsTheDocumentsDoNotMentionVercel(t *testing.T) {
 	docs := documents(t, company(t, nil))
 	for name, body := range docs {
 		if name == render.FactsFile {
@@ -404,8 +474,12 @@ func TestNothingAboutVercelWithoutVercel(t *testing.T) {
 	if l := lineWith(docs[render.ArchitectureFile], "| Deploy with Vercel at the repository root |"); !strings.Contains(l, "| brioly does not read this kind of resource |") {
 		t.Errorf("the deploy target without a Vercel scan: %q", l)
 	}
-	// Taking Vercel out of a snapshot gives the documents of a scan that
-	// never had it.
+}
+
+// Taking Vercel out of a stored snapshot gives, byte for byte, the documents
+// of a scan of the other sources that never had Vercel.
+func TestWithoutVercelIsTheScanOfTheOtherSources(t *testing.T) {
+	docs := documents(t, company(t, nil))
 	full := company(t, &fake{})
 	without, removed, err := scan.Without(full, "vercel")
 	if err != nil || removed != 6 {

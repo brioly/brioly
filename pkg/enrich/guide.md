@@ -34,7 +34,7 @@ Name the basis in plain words, not by the rule's name. What each one means:
 - `rule:k8s-manifest-match`: a manifest in a repository declares a workload of the same kind, namespace and name as one running in a cluster. The manifest may not be what was applied.
 - `rule:k8s-service-tag`: the tags on a load balancer name a Kubernetes Service and cluster, and one manifest declares a Service of that name. Nothing read from the cluster's API confirms it.
 - `rule:ingress-host`: a DNS record has the host name an Ingress serves. The record's target matches nothing brioly read.
-- `rule:project-domain`: a DNS record has a host name a Vercel project is served on. The record points at an IP address, which brioly cannot tie to Vercel or to anything else it read.
+- `rule:project-domain`: a DNS record has a host name that is assigned to a Vercel project. The record points at an IP address, which brioly cannot tie to Vercel or to anything else it read.
 - `rule:service-name`: a tunnel routes to the in-cluster name of a Service, and one cluster that was read has a Service of that name. The name does not say which cluster the tunnel runs in.
 
 For an inferred connection with no basis, or with one that is not in this list, say only that brioly inferred the connection.

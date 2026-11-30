@@ -10,6 +10,7 @@ package components
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -427,13 +428,13 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 
 	// Repositories: linked to a workload when exactly one repository's name
 	// matches the workload's name or one of its image repositories.
-	repos := map[string][]string{}   // short name -> repo fact IDs
-	repoIDs := map[string][]string{} // repo fact ID in lower case -> repo fact IDs
+	repos := map[string][]string{} // short name -> repo fact IDs
+	var scanned []facts.Fact       // every repository
 	for _, f := range s.Facts {
 		if f.Kind == "code.repository" {
 			short := strings.ToLower(path.Base(f.Name))
 			repos[short] = append(repos[short], f.ID)
-			repoIDs[strings.ToLower(f.ID)] = append(repoIDs[strings.ToLower(f.ID)], f.ID)
+			scanned = append(scanned, f)
 		}
 	}
 	linked := map[string]bool{}
@@ -456,9 +457,16 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 		// A Vercel project says which repository it is connected to. When
 		// that repository was scanned, it is the project's code, whatever
 		// else has a similar name.
-		if r := gitLinked(ix.byID[c.Anchor], repoIDs); r != "" {
+		if r := gitLinked(ix.byID[c.Anchor], scanned); r != "" {
 			link(r, ProducerGitLink)
 			continue
+		}
+		// The repository a project states is also what a name may not
+		// contradict: a repository on GitHub that belongs to someone else
+		// is not it, whatever it is called.
+		stated := attrString(ix.byID[c.Anchor], "repository")
+		if ix.byID[c.Anchor].Kind != "vercel.project" {
+			stated = ""
 		}
 		// The repository whose workflow pushes the image this component
 		// alone runs is its code, whatever the two are called.
@@ -471,6 +479,9 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 		candidates := map[string]bool{}
 		for _, n := range workloadNames(ix, c) {
 			for _, r := range repos[n] {
+				if owner := githubOwner(ix.byID[r]); stated != "" && owner != "" && !strings.EqualFold(owner, path.Dir(stated)) {
+					continue
+				}
 				candidates[r] = true
 			}
 		}
@@ -571,29 +582,73 @@ func workloadNames(ix *index, c *facts.Component) []string {
 	return out
 }
 
+// githubRemote matches the address of a repository on GitHub as the remote
+// of a checkout has it.
+var githubRemote = regexp.MustCompile(`^(?:https://|http://|ssh://git@|git://|git@)(?:www\.)?github\.com[:/]([^/:@\s]+)/([^/\s]+?)(?:\.git)?/?$`)
+
+// onGitHub returns the name ("owner/name") of the repository on GitHub a
+// scanned repository is a copy of: what its remote says. The repository's
+// ID is not asked: a name given to it in brioly.yaml replaces the name in
+// the ID, and is whatever its user chose. Empty when the scan knows no
+// GitHub remote for it.
+func onGitHub(repo facts.Fact) string {
+	if repo.Kind != "code.repository" || repo.Ref.Type != facts.RefURL {
+		return ""
+	}
+	if m := githubRemote.FindStringSubmatch(repo.Ref.Value); m != nil {
+		return m[1] + "/" + m[2]
+	}
+	return ""
+}
+
+// githubOwner returns the account on GitHub a scanned repository belongs
+// to: by its remote, or else by its ID ("gh:owner/name"). Empty for a
+// repository that is not known to be on GitHub.
+func githubOwner(repo facts.Fact) string {
+	if name := onGitHub(repo); name != "" {
+		return path.Dir(name)
+	}
+	if rest, ok := strings.CutPrefix(repo.ID, "gh:"); ok {
+		owner, _, _ := strings.Cut(rest, "/")
+		return owner
+	}
+	return ""
+}
+
 // gitLinked returns the scanned repository a Vercel project is connected
-// to, or "". The project names the repository as GitHub does
-// ("acme/web"), and a repository scanned from a checkout of GitHub has that
-// name in its ID. A project built from a directory of the repository is
-// linked to that directory when it was scanned by itself, otherwise to the
-// repository. Names on GitHub do not differ by case alone; two scanned
-// repositories that do are not told apart, and neither is linked.
-func gitLinked(project facts.Fact, repoIDs map[string][]string) string {
+// to, or "". The project names the repository as GitHub does ("acme/web"),
+// and the remote of a scanned repository says which repository on GitHub it
+// is. A project built from a directory of the repository is linked to that
+// directory when it was scanned by itself, otherwise to the repository.
+// Names on GitHub do not differ by case alone; paths inside a repository
+// do. When two scanned repositories fit, neither is linked.
+func gitLinked(project facts.Fact, scanned []facts.Fact) string {
 	if project.Kind != "vercel.project" || attrString(project, "git_provider") != "github" {
 		return ""
 	}
-	repo := attrString(project, "repository")
+	repo, root := attrString(project, "repository"), attrString(project, "root_directory")
 	if repo == "" {
 		return ""
 	}
-	id := strings.ToLower(facts.RepoID(path.Dir(repo), path.Base(repo)))
-	if dir := attrString(project, "root_directory"); dir != "" {
-		if found := repoIDs[id+"//"+strings.ToLower(dir)]; len(found) == 1 {
-			return found[0]
+	var whole, directory []string
+	for _, r := range scanned {
+		if !strings.EqualFold(onGitHub(r), repo) {
+			continue
+		}
+		// A directory of a checkout that was scanned by itself has the
+		// directory after "//" in its ID.
+		switch _, dir, sub := strings.Cut(r.ID, "//"); {
+		case !sub:
+			whole = append(whole, r.ID)
+		case root != "" && dir == root:
+			directory = append(directory, r.ID)
 		}
 	}
-	if found := repoIDs[id]; len(found) == 1 {
-		return found[0]
+	switch {
+	case len(directory) == 1:
+		return directory[0]
+	case len(directory) == 0 && len(whole) == 1:
+		return whole[0]
 	}
 	return ""
 }

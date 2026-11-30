@@ -3,16 +3,19 @@ package vercel
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
-	"unicode"
 )
 
 // DefaultBaseURL is the Vercel API. It is where the token is sent unless a
@@ -37,7 +40,9 @@ var ErrInvalidToken = errors.New("vercel: the API says the token is not valid")
 var ErrNotFound = errors.New("vercel: not found")
 
 // ErrRejected is returned for any other answer that says the request itself
-// is not acceptable (4xx): asking again will give the same answer.
+// is not acceptable (a 400, for one). It says nothing about what the token
+// may read: it is a failure, not a refusal, and what an earlier scan saw is
+// kept.
 var ErrRejected = errors.New("vercel: request not accepted")
 
 // ErrNotAPI is returned for a 4xx whose body is not the API's error object:
@@ -57,7 +62,9 @@ type API interface {
 
 // Client is an API over HTTPS with an access token. It only ever sends GET
 // requests, and the token appears nowhere but in the Authorization header:
-// not in an address, an error or a log.
+// not in an address, an error or a log. Nothing the other end or the network
+// wrote is repeated in an error either: every reason is in this program's
+// own words.
 type Client struct {
 	base  string
 	token string
@@ -166,18 +173,12 @@ func (c *Client) get(ctx context.Context, what, path string) (json.RawMessage, t
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		// The error of the HTTP client names the full address, which holds
-		// team and project identifiers: keep only its cause.
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err
-		}
-		return nil, 0, fmt.Errorf("vercel: GET %s: %s", what, c.clean(err.Error()))
+		return nil, 0, fmt.Errorf("vercel: GET %s: %s", what, failure(err))
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return nil, 0, fmt.Errorf("vercel: GET %s: %s", what, c.clean(err.Error()))
+		return nil, 0, fmt.Errorf("vercel: GET %s: the answer could not be read: %s", what, failure(err))
 	}
 	if len(body) > maxBody {
 		return nil, 0, fmt.Errorf("vercel: GET %s: the answer is larger than %d bytes", what, maxBody)
@@ -256,20 +257,32 @@ func (c *Client) retryAfter(h http.Header) time.Duration {
 	return wait
 }
 
-// clean makes text that came from outside safe for an error message: one
-// line, bounded, and without the token should anything ever echo it.
-func (c *Client) clean(s string) string {
-	s = strings.ReplaceAll(s, c.token, "[token]")
-	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, s)
-	if r := []rune(s); len(r) > 200 {
-		s = string(r[:200]) + "…"
+// failure says in words of this program why a request got no answer. The
+// error of the HTTP client is not repeated: it names the full address,
+// which holds team and project identifiers, the host and port that were
+// dialled, and whatever a proxy or a resolver put into it.
+func failure(err error) string {
+	var dns *net.DNSError
+	var unknownCA x509.UnknownAuthorityError
+	var invalid x509.CertificateInvalidError
+	var host x509.HostnameError
+	var verification *tls.CertificateVerificationError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "the request was cancelled"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
+		return "the request timed out"
+	case errors.As(err, &dns):
+		return "the host name of the API could not be resolved"
+	case errors.As(err, &unknownCA), errors.As(err, &invalid), errors.As(err, &host), errors.As(err, &verification):
+		return "the certificate of the other end was not accepted"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "the connection was refused"
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF):
+		return "the connection was closed"
 	}
-	return s
+	return "the connection failed"
 }
 
 // errLimit is the "error" of a list that stopped at its limit.
@@ -365,18 +378,20 @@ func parseCursor(next json.RawMessage) (cursor, bool) {
 }
 
 // list reads a paginated list: the items under key of every page, at most
-// max of them. id names an item, so that an item listed twice is read once
-// and a page that brings nothing new ends the list as an error instead of
-// being read for ever. An item without a name is returned as it is. When
-// the list is longer than max, the first max items are returned with an
-// errLimit error; any other error returns no items.
+// max of them. id names an item, so that an item listed twice is read once.
+// An item without a name is returned as it is. When the list is longer than
+// max, the first max items are returned with an errLimit error; any other
+// error returns no items.
 //
-// A time goes back to the API as "until". A continuation token goes back
-// as "from", which is where the API documents it; should that not move the
-// list forward (the same items again, or the request not accepted), the
-// token is tried once as "until", the parameter the other form uses.
-// Likewise the page size: should the API not accept the one asked for, the
-// list is read in pages of the API's own size.
+// A time goes back to the API as "until", a continuation token as "from",
+// which is where the API documents each. A page that follows another and
+// holds only what was already read is an error: the list is not moving
+// forward, and what was read of it is never taken for the whole. So is a
+// next page after one that brought nothing new.
+//
+// The page size: should the API not accept the one asked for on the first
+// request of a list (it documents the most it gives for some lists only),
+// the list is read in pages of the API's own size.
 func list[T any](ctx context.Context, api API, what, path, key string, max int, id func(T) string) ([]T, error) {
 	var all []T
 	seen := map[string]bool{}
@@ -384,13 +399,13 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	size, tokenParam := "limit="+strconv.Itoa(pageSize), "from"
+	size := "limit=" + strconv.Itoa(pageSize)
 	var cur *cursor
 	// Every page but the last must bring something new (below), so a list
-	// is read in at most max+1 requests and the two second tries, however
+	// is read in at most max+1 requests and the one second try, however
 	// small its pages are.
 	for n := 0; ; n++ {
-		if n > max+3 {
+		if n > max+2 {
 			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
 		}
 		var query []string
@@ -400,7 +415,7 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 		if cur != nil {
 			param := "until"
 			if cur.token {
-				param = tokenParam
+				param = "from"
 			}
 			query = append(query, param+"="+url.QueryEscape(cur.value))
 		}
@@ -409,15 +424,9 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 			full += sep + strings.Join(query, "&")
 		}
 		body, err := api.Get(ctx, what, full)
-		if errors.Is(err, ErrRejected) {
-			switch {
-			case cur == nil && size != "":
-				size = ""
-				continue
-			case cur != nil && cur.token && tokenParam == "from":
-				tokenParam = "until"
-				continue
-			}
+		if errors.Is(err, ErrRejected) && cur == nil && size != "" {
+			size = ""
+			continue
 		}
 		if err != nil {
 			return nil, err
@@ -426,16 +435,16 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 		if err != nil {
 			return nil, err
 		}
-		fresh := 0
-		var nameless []T
+		fresh, named := 0, 0
 		for _, it := range p.items {
 			k := id(it)
 			if k == "" {
 				// Kept, for the caller to say that it is not usable; it
 				// does not count as the list moving forward.
-				nameless = append(nameless, it)
+				all = append(all, it)
 				continue
 			}
+			named++
 			if seen[k] {
 				continue
 			}
@@ -443,21 +452,18 @@ func list[T any](ctx context.Context, api API, what, path, key string, max int, 
 			fresh++
 			all = append(all, it)
 		}
-		// The page after a continuation token holds only what was already
-		// read: the token did not take the list forward.
-		if fresh == 0 && len(p.items) > len(nameless) && cur != nil && cur.token && tokenParam == "from" {
-			tokenParam = "until"
-			continue
+		// A page after the first that holds only what was already read: the
+		// list did not move forward, whatever the page says comes next.
+		if cur != nil && named > 0 && fresh == 0 {
+			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
 		}
-		all = append(all, nameless...)
 		if len(all) > max {
 			return all[:max], errLimit(key, max)
 		}
 		if p.next == nil {
 			return all, nil
 		}
-		// A next page after one that brought nothing new: the list is not
-		// moving forward.
+		// A next page after one that brought nothing new.
 		if fresh == 0 {
 			return nil, fmt.Errorf("vercel: GET %s: %w", what, errEndless)
 		}

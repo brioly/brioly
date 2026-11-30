@@ -141,7 +141,7 @@ func leadsTo(g *graph, from facts.Fact, edgeType string) []string {
 			case "k8s.service":
 				s += " (inferred from the Service's name inside the cluster)"
 			case "vercel.project":
-				s += " (inferred: the project is served on this host name; the record points at an IP address)"
+				s += " (inferred: this host name is assigned to the project; the record points at an IP address)"
 			default:
 				s += " (inferred)"
 			}
@@ -377,7 +377,7 @@ func directReach(g *graph, rawByID map[string]facts.Fact, origin facts.Fact) (te
 	case "cloudflare.tunnel":
 		return "not shown by a tunnel: it connects outward from the origin's network", false, ""
 	case "vercel.project":
-		return "runs on Vercel, which also serves it at the project's other addresses", false, ""
+		return "runs on Vercel, which also answers for the project at its other domains", false, ""
 	case "aws.elbv2.load_balancer":
 		if strAttr(origin, "scheme") != "internet-facing" {
 			return "the load balancer is not internet-facing", false, ""

@@ -60,9 +60,13 @@ type fake struct {
 	// not list teams: the teams are refused, the other team is refused, and
 	// a request that names no team is about acme.
 	teamToken bool
-	// teamsListed lets a token for one project list the teams after all:
-	// everything else that names a team is still refused.
-	teamsListed bool
+	// reject answers 400 with the API's error body for every request whose
+	// path and query contain one of these: the request is not accepted,
+	// which is not a refusal of the token.
+	reject []string
+	// noLimit does not accept a page size: a request with "limit" is
+	// answered 400, and lists are served in the fake's own pages.
+	noLimit bool
 	// deploy changes everything a deployment changes.
 	deploy bool
 	// empty answers every list with nothing.
@@ -121,6 +125,10 @@ func (f *fake) env(key, typ string, target any) map[string]any {
 		"createdAt":           1700000000000, "updatedAt": f.stamp(), "createdBy": "u1", "updatedBy": "PLANTED-CREATOR"}
 }
 
+// project is a project as the list of projects has it, in the thinner of
+// the shapes the API documents: Vercel Authentication and password
+// protection are in every answer, Trusted IPs, Passport and the custom
+// environments are not. full adds those.
 func (f *fake) project(team, id, name string, more map[string]any) map[string]any {
 	p := map[string]any{
 		"id": id, "name": name, "accountId": team, "createdAt": 1700000000000, "updatedAt": f.stamp(),
@@ -148,6 +156,12 @@ func (f *fake) project(team, id, name string, more map[string]any) map[string]an
 		delete(p, "env")
 	}
 	return p
+}
+
+// custom marks a variable as set for custom environments.
+func custom(env map[string]any, ids ...string) map[string]any {
+	env["customEnvironmentIds"] = ids
+	return env
 }
 
 func github(org, repo string, f *fake) map[string]any {
@@ -186,9 +200,10 @@ func (f *fake) data() *data {
 						f.env("NEXT_PUBLIC_API_URL", "plain", []string{"production", "preview", "development"}),
 						f.env("DEBUG", "plain", "development"),
 						f.env("VERCEL_URL", "system", []string{"preview"}),
-						f.env("STAGING_ONLY", "encrypted", []string{}),
+						custom(f.env("STAGING_ONLY", "encrypted", []string{}), "env_staging"),
 					},
 					"customEnvironments": []any{map[string]any{"id": "env_staging", "slug": "staging", "type": "preview", "updatedAt": f.stamp()}},
+					"trustedIps":         nil, "passport": nil,
 				}),
 				f.project(teamAcme, prjDocs, "docs", map[string]any{
 					"link": github("acme", "platform", f), "rootDirectory": "apps/docs", "framework": "docusaurus-2", "nodeVersion": "20.x",
@@ -203,7 +218,8 @@ func (f *fake) data() *data {
 						"addresses": []any{map[string]any{"value": "198.51.100.77", "note": "office: PLANTED-TRUSTED-IP-NOTE"}}},
 				}),
 			},
-			teamLabs: {f.project(teamLabs, prjPlay, "playground", map[string]any{"ssoProtection": nil, "framework": "vite"})},
+			// The fuller shape, with every kind of protection reported off.
+			teamLabs: {f.project(teamLabs, prjPlay, "playground", map[string]any{"ssoProtection": nil, "framework": "vite", "trustedIps": nil, "passport": nil})},
 		},
 		domains: map[string][]map[string]any{
 			prjWeb: {
@@ -292,6 +308,9 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	case has(f.gone):
 		refuse(http.StatusNotFound, "not_found", nil)
 		return
+	case has(f.reject), f.noLimit && r.URL.Query().Has("limit"):
+		refuse(http.StatusBadRequest, "bad_request", nil)
+		return
 	case has(f.fail):
 		refuse(http.StatusInternalServerError, "internal_server_error", nil)
 		return
@@ -307,7 +326,7 @@ func (f *fake) serve(w http.ResponseWriter, r *http.Request) {
 	key, tokens := "", false
 	switch {
 	case r.URL.Path == "/v2/teams":
-		if f.projectToken && !f.teamsListed || f.teamToken {
+		if f.projectToken || f.teamToken {
 			refuse(http.StatusForbidden, "forbidden", nil)
 			return
 		}

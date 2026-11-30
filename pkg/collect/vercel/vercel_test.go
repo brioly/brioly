@@ -144,11 +144,12 @@ func TestCollect(t *testing.T) {
 	for key, want := range map[string][]string{
 		// The domain someone still has to prove is theirs serves nothing;
 		// the ones tied to a branch or an environment are not production.
-		"domains":               {"example.com", "web-acme.vercel.app", "www.example.com"},
-		"redirects":             {"example.com -> www.example.com"},
-		"branch_domains":        {"qa.example.com (environment staging)", "staging.example.com (branch staging)"},
-		"unverified_domains":    {"pending.example.com"},
-		"deployment_protection": {"vercel_authentication:prod_deployment_urls_and_all_previews"},
+		"domains":            {"example.com", "web-acme.vercel.app", "www.example.com"},
+		"redirects":          {"example.com -> www.example.com"},
+		"branch_domains":     {"qa.example.com (environment staging)", "staging.example.com (branch staging)"},
+		"unverified_domains": {"pending.example.com"},
+		// One entry for every kind the answer reports, on or off.
+		"deployment_protection": {"vercel_authentication:prod_deployment_urls_and_all_previews", "password:off", "trusted_ips:off", "passport:off"},
 		"function_regions":      {"icn1"},
 		// Names only, by the target they are set for.
 		"env_keys":             {"DATABASE_URL", "NEXT_PUBLIC_API_URL", "STRIPE_SECRET_KEY"},
@@ -168,9 +169,10 @@ func TestCollect(t *testing.T) {
 	if docs.Attributes["root_directory"] != "apps/docs" || docs.Attributes["repository"] != "acme/platform" || docs.Attributes["framework"] != "docusaurus-2" || docs.Attributes["node_version"] != "20.x" {
 		t.Errorf("docs = %v", docs.Attributes)
 	}
-	// Protection that is off is an empty list: the API said so.
-	if p, ok := docs.Attributes["deployment_protection"]; !ok || len(list(p)) != 0 {
-		t.Errorf("docs deployment_protection = %v (set: %v), want an empty list", p, ok)
+	// The thinner answer: the two kinds it has are off, and of Trusted IPs
+	// and Passport it says nothing, so neither does the fact.
+	if got, want := list(docs.Attributes["deployment_protection"]), []string{"vercel_authentication:off", "password:off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("docs deployment_protection = %v, want %v", got, want)
 	}
 	// No variables is an empty list too.
 	if k, ok := docs.Details["env_keys"]; !ok || len(list(k)) != 0 {
@@ -189,6 +191,9 @@ func TestCollect(t *testing.T) {
 	}
 
 	play := byID(t, s, playID)
+	if got, want := list(play.Attributes["deployment_protection"]), []string{"vercel_authentication:off", "password:off", "trusted_ips:off", "passport:off"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("playground deployment_protection = %v, want %v", got, want)
+	}
 	if play.Source.Region != teamLabs || has(play, "repository") || has(play, "git_provider") || has(play, "production_branch") {
 		t.Errorf("playground = %+v", play)
 	}
@@ -204,13 +209,19 @@ func TestCollect(t *testing.T) {
 
 // The collector sends GET requests to three paths and nothing else: never
 // a request that returns or decrypts the value of an environment variable.
+// Every shape of request the client can send is seen here: with and without
+// a team, with the page size it asks for and without (for an API that does
+// not accept one), and with either form of a next page.
 func TestOnlyTheListedRequestsAreSent(t *testing.T) {
 	allowed := []*regexp.Regexp{
-		regexp.MustCompile(`^GET /v2/teams\?limit=100(&until=\d+)?$`),
-		regexp.MustCompile(`^GET /v10/projects\?(teamId=team_[0-9]+&)?limit=100(&from=[A-Za-z0-9]+)?$`),
-		regexp.MustCompile(`^GET /v9/projects/prj_[0-9]+/domains\?(teamId=team_[0-9]+&)?limit=100(&until=\d+)?$`),
+		regexp.MustCompile(`^GET /v2/teams(\?limit=100(&until=\d+)?|\?until=\d+)?$`),
+		regexp.MustCompile(`^GET /v10/projects(\?(teamId=team_[0-9]+)?(&?limit=100)?(&?from=[A-Za-z0-9]+)?)?$`),
+		regexp.MustCompile(`^GET /v9/projects/prj_[0-9]+/domains(\?(teamId=team_[0-9]+)?(&?limit=100)?(&?until=\d+)?)?$`),
 	}
-	for name, f := range map[string]*fake{"whole account": {}, "one project": {projectToken: true}, "refusals": {deny: []string{"/domains"}}, "invalid": {invalid: true}} {
+	shapes := map[string]bool{}
+	shape := regexp.MustCompile(`(team|prj)_[0-9]+|\d{6,}|TOKEN\d+`)
+	for name, f := range map[string]*fake{"whole account": {}, "one project": {projectToken: true}, "one team": {teamToken: true}, "refusals": {deny: []string{"/domains"}},
+		"invalid": {invalid: true}, "no page size": {noLimit: true}, "no page size, one team": {noLimit: true, teamToken: true}, "not accepted": {reject: []string{"/domains"}}} {
 		collectFrom(t, f)
 		calls := f.requests()
 		if len(calls) == 0 {
@@ -229,7 +240,26 @@ func TestOnlyTheListedRequestsAreSent(t *testing.T) {
 					t.Errorf("%s: sent %q", name, call)
 				}
 			}
+			shapes[shape.ReplaceAllString(call, "*")] = true
 		}
+	}
+	// These are all the shapes there are. A change to the client that adds
+	// one fails here until it is listed, and in the README with it.
+	want := []string{
+		"GET /v2/teams", "GET /v2/teams?limit=100", "GET /v2/teams?limit=100&until=*", "GET /v2/teams?until=*",
+		"GET /v10/projects", "GET /v10/projects?limit=100", "GET /v10/projects?limit=100&from=*", "GET /v10/projects?from=*",
+		"GET /v10/projects?teamId=*", "GET /v10/projects?teamId=*&limit=100", "GET /v10/projects?teamId=*&limit=100&from=*", "GET /v10/projects?teamId=*&from=*",
+		"GET /v9/projects/*/domains", "GET /v9/projects/*/domains?limit=100", "GET /v9/projects/*/domains?limit=100&until=*", "GET /v9/projects/*/domains?until=*",
+		"GET /v9/projects/*/domains?teamId=*", "GET /v9/projects/*/domains?teamId=*&limit=100", "GET /v9/projects/*/domains?teamId=*&limit=100&until=*", "GET /v9/projects/*/domains?teamId=*&until=*",
+	}
+	var got []string
+	for sh := range shapes {
+		got = append(got, sh)
+	}
+	sort.Strings(got)
+	sort.Strings(want)
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("request shapes sent:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	// A token for the whole account: one list of teams (two pages), the
 	// projects of each team (two pages and one), the domains of each of the
@@ -348,111 +378,38 @@ func TestDeployDoesNotChangeHashes(t *testing.T) {
 	}
 }
 
-// A token for one project is refused the teams and anything that names a
-// team. That is "not read" for the teams and for the rest of the project's
-// team; the project itself is read all the same, in full, as a place of its
-// own, so that a change to it is still reported.
-func TestProjectScopedToken(t *testing.T) {
-	const region = teamAcme + "/" + prjWeb
-	f := &fake{projectToken: true}
+// When the teams are refused, the list of projects is asked for without
+// naming a team, and what it holds is taken as what the token sees of the
+// team each project says it belongs to. The project's region is its team,
+// as with any other token: nothing about a fact depends on the token's
+// scope. The teams themselves are "not read".
+func TestTeamsRefused(t *testing.T) {
+	// A token for one team.
+	f := &fake{teamToken: true}
 	s := finalized(t, collectFrom(t, f))
 	cov := coverage(s)
 	if c := cov["|vercel.team"]; c.Status != facts.CoverageDenied || !strings.Contains(c.Detail, "GET /v2/teams: 403 Forbidden") {
 		t.Errorf("teams: %+v, want denied with the request and the answer", c)
 	}
-	if c := cov[teamAcme+"|vercel.project"]; c.Status != facts.CoverageDenied {
-		t.Errorf("the team's projects: %+v, want denied", c)
-	}
-	if c := cov[region+"|vercel.project"]; c.Status != facts.CoverageComplete {
-		t.Errorf("the project: %+v", c)
-	}
-	if len(s.Coverage) != 3 {
+	if cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || len(s.Coverage) != 2 {
 		t.Errorf("coverage = %+v", s.Coverage)
 	}
-	web := byID(t, s, webID)
-	if got := list(web.Attributes["domains"]); len(got) != 3 || web.Source.Region != region {
-		t.Errorf("the project: region %q, domains %v", web.Source.Region, got)
+	if n := len(s.FactsOfKind("vercel.project")); n != 3 || len(s.FactsOfKind("vercel.team")) != 0 || len(s.Edges) != 0 {
+		t.Errorf("%d projects, %d teams, %d edges", n, len(s.FactsOfKind("vercel.team")), len(s.Edges))
 	}
-	if len(s.Facts) != 1 || len(s.Edges) != 0 {
-		t.Errorf("%d facts and %d edges, want the one project", len(s.Facts), len(s.Edges))
-	}
-	if n := len(f.requests()); n != 5 { // the teams, the projects without and with the team, two pages of domains
+	if n := len(f.requests()); n != 1+2+4 { // the teams, two pages of projects, the domains of three projects
 		t.Errorf("%d requests:\n%s", n, strings.Join(f.requests(), "\n"))
 	}
-	// The same project read with a token for the whole account is the same
-	// fact: a narrower token changes nothing about it.
+	// The same projects read with a token for the whole account are the
+	// same facts in the same place.
 	whole := finalized(t, collectFrom(t, &fake{}))
-	if full := byID(t, whole, webID); full.StructuralHash != web.StructuralHash || full.DetailHash != web.DetailHash {
-		t.Error("the project's hashes depend on the token's scope")
-	}
-	// After a scan of the whole account, the narrower token deletes
-	// nothing: the rest of the team is kept and marked as not read.
-	for _, e := range diff.Compare(whole, s).Events {
-		if e.Type != diff.CoverageChanged {
-			t.Errorf("event after narrowing the token: %+v", e)
+	for _, id := range []string{webID, docsID, adminID} {
+		a, b := byID(t, s, id), byID(t, whole, id)
+		if a.StructuralHash != b.StructuralHash || a.DetailHash != b.DetailHash || a.Source != b.Source {
+			t.Errorf("%s differs with the token's scope: source %+v and %+v", id, a.Source, b.Source)
 		}
 	}
-	s.CarryForward(whole)
-	if err := s.Finalize(); err != nil {
-		t.Fatal(err)
-	}
-	if byID(t, s, docsID).Stale != facts.StaleNotRead || byID(t, s, webID).Stale != "" {
-		t.Errorf("docs %q, web %q", byID(t, s, docsID).Stale, byID(t, s, webID).Stale)
-	}
-	// And a change to the project is reported from one such scan to the next.
-	changed := finalized(t, collectFrom(t, &fake{projectToken: true, change: func(d *data) { d.projects[""][0]["nodeVersion"] = "24.x" }}))
-	before := finalized(t, collectFrom(t, &fake{projectToken: true}))
-	reported := false
-	for _, e := range diff.Compare(before, changed).Events {
-		reported = reported || e.Type == diff.StructuralChanged && e.Subject == webID
-	}
-	if !reported {
-		t.Error("a change to the one project a token reads is not reported")
-	}
-}
-
-// Should the API let a token for one project list the teams, each team
-// refuses its projects when it is named. The project is still found by
-// asking without a team; the teams stay refused.
-func TestProjectScopedTokenThatSeesTheTeams(t *testing.T) {
-	f := &fake{projectToken: true, teamsListed: true}
-	s := finalized(t, collectFrom(t, f))
-	cov := coverage(s)
-	if cov["|vercel.team"].Status != facts.CoverageComplete || cov[teamAcme+"/"+prjWeb+"|vercel.project"].Status != facts.CoverageComplete ||
-		cov[teamAcme+"|vercel.project"].Status != facts.CoverageDenied || cov[teamLabs+"|vercel.project"].Status != facts.CoverageDenied || len(s.Coverage) != 4 {
-		t.Errorf("coverage = %+v", s.Coverage)
-	}
-	web := byID(t, s, webID)
-	if len(list(web.Attributes["domains"])) != 3 || !hasEdge(s, facts.EdgeContains, vercel.TeamID(teamAcme), webID) {
-		t.Errorf("web = %v", web.Attributes)
-	}
-	if n := len(s.FactsOfKind("vercel.project")); n != 1 {
-		t.Errorf("%d projects", n)
-	}
-	// When asking without a team finds nothing either, the refusals stand.
-	f = &fake{deny: []string{"teamId="}, change: func(d *data) { d.projects[teamAcme] = nil }}
-	s = finalized(t, collectFrom(t, f))
-	cov = coverage(s)
-	if cov[teamAcme+"|vercel.project"].Status != facts.CoverageDenied || cov[teamLabs+"|vercel.project"].Status != facts.CoverageDenied || len(s.Coverage) != 3 {
-		t.Errorf("coverage = %+v", s.Coverage)
-	}
-}
-
-// Should the API refuse a token for one team the list of teams, the team is
-// found from its projects and then read by its own list: all of it, so that
-// a deleted project is a deleted project.
-func TestTeamScopedTokenThatCannotListTeams(t *testing.T) {
-	s := finalized(t, collectFrom(t, &fake{teamToken: true}))
-	cov := coverage(s)
-	if cov["|vercel.team"].Status != facts.CoverageDenied || cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || len(s.Coverage) != 2 {
-		t.Errorf("coverage = %+v", s.Coverage)
-	}
-	if n := len(s.FactsOfKind("vercel.project")); n != 3 || len(s.FactsOfKind("vercel.team")) != 0 {
-		t.Errorf("%d projects", n)
-	}
-	if byID(t, s, docsID).Source.Region != teamAcme {
-		t.Errorf("region %q", byID(t, s, docsID).Source.Region)
-	}
+	// A project deleted from the team is a deleted project.
 	after := finalized(t, collectFrom(t, &fake{teamToken: true, change: func(d *data) { d.projects[teamAcme] = d.projects[teamAcme][:2] }}))
 	removed := false
 	for _, e := range diff.Compare(s, after).Events {
@@ -460,6 +417,144 @@ func TestTeamScopedTokenThatCannotListTeams(t *testing.T) {
 	}
 	if !removed {
 		t.Error("a deleted project was not reported")
+	}
+	// Going from the token for the whole account to this one: the team
+	// facts are kept as not read, and nothing of the team it reads changes.
+	for _, e := range diff.Compare(whole, s).Events {
+		if e.Type != diff.CoverageChanged {
+			t.Errorf("event after the teams were refused: %+v", e)
+		}
+	}
+	s.CarryForward(whole)
+	if err := s.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	if byID(t, s, vercel.TeamID(teamAcme)).Stale != facts.StaleNotRead || byID(t, s, webID).Stale != "" {
+		t.Errorf("team %q, web %q", byID(t, s, vercel.TeamID(teamAcme)).Stale, byID(t, s, webID).Stale)
+	}
+}
+
+// A token for one project, as the documentation describes it and as nobody
+// here has tried: refused the teams, and shown its one project when no team
+// is named. The project is read like any other. What the token does not
+// show of the team is, to this scan, not there: a scan that follows one
+// with a wider token reports the rest of the team as removed. That is the
+// known cost of narrowing a token, and the README says so.
+func TestProjectScopedToken(t *testing.T) {
+	f := &fake{projectToken: true}
+	s := finalized(t, collectFrom(t, f))
+	cov := coverage(s)
+	if cov["|vercel.team"].Status != facts.CoverageDenied || cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete || len(s.Coverage) != 2 {
+		t.Errorf("coverage = %+v", s.Coverage)
+	}
+	web := byID(t, s, webID)
+	if got := list(web.Attributes["domains"]); len(got) != 3 || web.Source.Region != teamAcme {
+		t.Errorf("the project: region %q, domains %v", web.Source.Region, got)
+	}
+	if len(s.Facts) != 1 || len(s.Edges) != 0 {
+		t.Errorf("%d facts and %d edges, want the one project", len(s.Facts), len(s.Edges))
+	}
+	if n := len(f.requests()); n != 4 { // the teams, the projects, two pages of domains
+		t.Errorf("%d requests:\n%s", n, strings.Join(f.requests(), "\n"))
+	}
+	whole := finalized(t, collectFrom(t, &fake{}))
+	if full := byID(t, whole, webID); full.StructuralHash != web.StructuralHash || full.DetailHash != web.DetailHash || full.Source != web.Source {
+		t.Error("the project depends on the token's scope")
+	}
+	// A change to the project is reported from one such scan to the next.
+	changed := finalized(t, collectFrom(t, &fake{projectToken: true, change: func(d *data) { d.projects[""][0]["nodeVersion"] = "24.x" }}))
+	reported := false
+	for _, e := range diff.Compare(s, changed).Events {
+		reported = reported || e.Type == diff.StructuralChanged && e.Subject == webID
+	}
+	if !reported {
+		t.Error("a change to the one project a token reads is not reported")
+	}
+	// The known cost: after a scan of the whole account, the projects the
+	// narrower token does not show look removed.
+	var removed []string
+	for _, e := range diff.Compare(whole, s).Events {
+		if e.Type == diff.FactRemoved {
+			removed = append(removed, e.Subject)
+		}
+	}
+	sort.Strings(removed)
+	if !reflect.DeepEqual(removed, []string{docsID, adminID}) {
+		t.Errorf("removed after narrowing the token: %v", removed)
+	}
+}
+
+// A project that names a team the list of teams did not have: that list is
+// then not all of the teams. The teams are partly read, so that the facts
+// of teams an earlier scan saw are kept and not reported as removed.
+func TestATeamTheListOfTeamsDidNotName(t *testing.T) {
+	prev := finalized(t, collectFrom(t, &fake{}))
+	for name, f := range map[string]*fake{
+		// The list of teams is empty, and the projects are found without it.
+		"no team listed": {change: func(d *data) { d.teams = nil }},
+		// A project in a team's own list says it belongs to another team.
+		"another team's project": {change: func(d *data) { d.projects[teamAcme][0]["accountId"] = "team_000000000000000000000009" }},
+	} {
+		s := finalized(t, collectFrom(t, f))
+		if c := coverage(s)["|vercel.team"]; c.Status != facts.CoveragePartial || !strings.Contains(c.Detail, "a team the list of teams does not name") {
+			t.Errorf("%s: teams: %+v", name, c)
+		}
+		for _, e := range diff.Compare(prev, s).Events {
+			if e.Type == diff.FactRemoved && strings.HasPrefix(e.Subject, "vercel:team/") {
+				t.Errorf("%s: %s is reported as removed", name, e.Subject)
+			}
+		}
+		s.CarryForward(prev)
+		if _, kept := s.FactByID(vercel.TeamID(teamAcme)); !kept {
+			t.Errorf("%s: the team an earlier scan saw is gone", name)
+		}
+		// A project is in the team whose list it was in, or, without one,
+		// in the team it names.
+		if byID(t, s, webID).Source.Region != teamAcme {
+			t.Errorf("%s: region %q", name, byID(t, s, webID).Source.Region)
+		}
+	}
+}
+
+// A request the API does not accept (a 400) is not a refusal of the token:
+// it ends as "not read", with what an earlier scan saw kept, never as
+// "denied", and never as a part the project itself is marked for.
+func TestARequestThatIsNotAccepted(t *testing.T) {
+	prev := finalized(t, collectFrom(t, &fake{}))
+	// The second page of a team's projects.
+	s := finalized(t, collectFrom(t, &fake{reject: []string{"from=TOKEN2"}}))
+	cov := coverage(s)
+	if c := cov[teamAcme+"|vercel.project"]; c.Status != facts.CoverageError || !strings.Contains(c.Detail, "400 Bad Request") {
+		t.Errorf("a list whose second page is not accepted: %+v", c)
+	}
+	if cov[teamLabs+"|vercel.project"].Status != facts.CoverageComplete || cov["|vercel.team"].Status != facts.CoverageComplete {
+		t.Errorf("coverage = %+v", s.Coverage)
+	}
+	if _, there := s.FactByID(webID); there {
+		t.Error("the first page of a list that did not end is taken for the list")
+	}
+	for _, e := range diff.Compare(prev, s).Events {
+		if e.Type == diff.FactRemoved {
+			t.Errorf("%s is reported as removed", e.Subject)
+		}
+	}
+	// The domains of one project.
+	s = finalized(t, collectFrom(t, &fake{reject: []string{prjDocs + "/domains"}}))
+	if c := coverage(s)[teamAcme+"|vercel.project"]; c.Status != facts.CoveragePartial {
+		t.Errorf("the domains of one project are not accepted: %+v", c)
+	}
+	if docs := byID(t, s, docsID); has(docs, "unread") || has(docs, "domains") {
+		t.Errorf("docs = %v", docs.Attributes)
+	}
+	s.CarryForward(prev)
+	if got := list(byID(t, s, docsID).Attributes["domains"]); len(got) != 2 {
+		t.Errorf("the domains an earlier scan saw are not kept: %v", got)
+	}
+	// The list of teams: nothing is concluded, and the default team is
+	// still read.
+	cov = coverage(finalized(t, collectFrom(t, &fake{reject: []string{"/v2/teams"}})))
+	if cov["|vercel.team"].Status != facts.CoverageError || cov["*|vercel.project"].Status != facts.CoverageError || cov[teamAcme+"|vercel.project"].Status != facts.CoverageComplete {
+		t.Errorf("coverage = %+v", cov)
 	}
 }
 
@@ -710,6 +805,11 @@ func TestLimitsAreRecorded(t *testing.T) {
 			t.Errorf("%s is read in part", key)
 		}
 	}
+	// The list that is read without naming a team has the same limit, and
+	// says so for the team it found.
+	if c := coverage(finalized(t, collectFrom(t, &fake{teamToken: true})))[teamAcme+"|vercel.project"]; c.Status != facts.CoveragePartial || c.Detail != "limit: only the first 2 projects are read" {
+		t.Errorf("projects read without naming a team: %+v", c)
+	}
 	// What an earlier scan saw beyond a limit is kept, not deleted.
 	vercel.Limits(200, 2000, 300, 2000)
 	prev := finalized(t, collectFrom(t, &fake{}))
@@ -737,15 +837,21 @@ func TestOlderAndThinnerAnswers(t *testing.T) {
 	if n := len(s.FactsOfKind("vercel.project")); n != 4 {
 		t.Errorf("%d projects from a list without pagination", n)
 	}
-	// Protection the answer says nothing about is not "off".
+	// Protection the answer says nothing about is not "off": a kind
+	// without a key has no entry, and neither has one whose object does
+	// not say what it covers.
 	s = finalized(t, collectFrom(t, &fake{change: func(d *data) {
-		delete(d.projects[teamAcme][0], "passwordProtection")
-		d.projects[teamAcme][1]["ssoProtection"] = map[string]any{"enabled": true}
-	}}))
-	for _, id := range []string{webID, docsID} {
-		if f := byID(t, s, id); has(f, "deployment_protection") {
-			t.Errorf("%s: deployment_protection = %v although the answer does not say", id, f.Attributes["deployment_protection"])
+		for _, key := range []string{"ssoProtection", "passwordProtection", "trustedIps", "passport"} {
+			delete(d.projects[teamAcme][0], key)
 		}
+		d.projects[teamAcme][1]["ssoProtection"] = map[string]any{"enabled": true}
+		d.projects[teamAcme][1]["trustedIps"] = map[string]any{"deploymentType": "production", "addresses": []any{map[string]any{"value": "198.51.100.77"}}}
+	}}))
+	if f := byID(t, s, webID); has(f, "deployment_protection") {
+		t.Errorf("web: deployment_protection = %v although the answer does not say", f.Attributes["deployment_protection"])
+	}
+	if got, want := list(byID(t, s, docsID).Attributes["deployment_protection"]), []string{"password:off", "trusted_ips:production"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("docs: deployment_protection = %v, want %v", got, want)
 	}
 }
 
@@ -760,7 +866,12 @@ func TestOddValuesInAnswers(t *testing.T) {
 			map[string]any{"key": "GOOD_NAME", "target": []string{"production"}, "value": "PLANTED-ENV-PLAIN-VALUE"},
 			map[string]any{"key": "postgres://user:PLANTED-PASSWORD@db.example.com/app", "target": []string{"production"}},
 			map[string]any{"key": "WITH SPACE", "target": "production"},
-			map[string]any{"key": "NO_TARGET", "target": map[string]any{"x": 1}},
+			map[string]any{"key": "ODD_TARGET", "target": map[string]any{"x": 1}},
+			map[string]any{"key": "NULL_TARGET", "target": nil},
+			map[string]any{"key": "NO_TARGET"},
+			map[string]any{"key": "NEW_TARGET", "target": []string{"somewhere-new"}},
+			map[string]any{"key": "NOWHERE", "target": []string{}},
+			map[string]any{"key": "CUSTOM", "target": []string{}, "customEnvironmentIds": []string{"env_1"}},
 			map[string]any{"target": []string{"production"}},
 		}
 		d.projects[teamAcme][0]["framework"] = "next js; rm -rf"
@@ -790,8 +901,20 @@ func TestOddValuesInAnswers(t *testing.T) {
 	if got := list(web.Details["env_keys"]); !reflect.DeepEqual(got, []string{"GOOD_NAME"}) {
 		t.Errorf("env_keys = %v", got)
 	}
-	if got := list(web.Details["custom_env_keys"]); !reflect.DeepEqual(got, []string{"NO_TARGET"}) {
+	// A variable is in the list of custom environments only when the
+	// answer says it is set for one. One whose target is in no form that is
+	// known, or names nothing that is known, is in no list, and the project
+	// says that there are such.
+	if got := list(web.Details["custom_env_keys"]); !reflect.DeepEqual(got, []string{"CUSTOM"}) {
 		t.Errorf("custom_env_keys = %v", got)
+	}
+	if got := list(web.Attributes["unread"]); !reflect.DeepEqual(got, []string{"environment variables whose target is not known"}) {
+		t.Errorf("unread = %v", got)
+	}
+	for _, name := range []string{"ODD_TARGET", "NULL_TARGET", "NO_TARGET", "NEW_TARGET", "NOWHERE"} {
+		if raw, _ := json.Marshal(web); strings.Contains(string(raw), name) {
+			t.Errorf("%s is in a list although its target is not known", name)
+		}
 	}
 	for _, key := range []string{"framework", "root_directory", "repository", "git_provider"} {
 		if has(web, key) {
@@ -811,26 +934,57 @@ func TestOddValuesInAnswers(t *testing.T) {
 
 // brioly Cloud refuses a snapshot whose identifiers look like secrets, and
 // masks values that do. Names of environment variables say "SECRET" and
-// "KEY" all the time: they must pass, in the form they are sent.
+// "KEY" all the time, and Vercel's own identifiers are long runs of mixed
+// letters and digits, which is what a rule for random-looking strings looks
+// for. Both must pass, in the form they are sent. The identifiers of the
+// second case are made up, in the form Vercel's have.
 func TestSnapshotPassesCloudCleaning(t *testing.T) {
-	sent := finalized(t, collectFrom(t, &fake{}))
-	before := hashes(sent)
-	masked, err := scan.Clean(sent, nil)
-	if err != nil {
-		t.Fatalf("a Vercel snapshot is refused: %v", err)
-	}
-	var names []string
-	for _, f := range sent.Facts {
-		names = append(names, f.Name)
-		names = append(names, list(f.Details["env_keys"])...)
-	}
-	sort.Strings(names)
-	if masked != 0 {
-		t.Errorf("%d value(s) of made-up data were masked as secrets; names now: %v", masked, names)
-	}
-	for id, h := range hashes(sent) {
-		if before[id] != "" && before[id] != h {
-			t.Errorf("cleaning changed the hash of %s", id)
+	const team, project, other = "team_nR7qKx2WvB9mTzLp4HdYc6Ae", "prj_Zk3Xw8QmN5rVb2Ty7LpHs4Jd9GcF", "prj_m1Qz8RtY4xWv6Kb3NcJ7Lh2PsD5g"
+	for name, f := range map[string]*fake{
+		"the fixtures": {},
+		"identifiers as Vercel makes them": {change: func(d *data) {
+			d.teams = d.teams[:1]
+			d.teams[0]["id"] = team
+			d.projects = map[string][]map[string]any{team: d.projects[teamAcme][:2]}
+			d.projects[team][0]["id"], d.projects[team][0]["accountId"] = project, team
+			d.projects[team][1]["id"], d.projects[team][1]["accountId"] = other, team
+			d.domains = map[string][]map[string]any{project: d.domains[prjWeb], other: d.domains[prjDocs]}
+			d.projects[team][0]["env"] = append(d.projects[team][0]["env"].([]any),
+				map[string]any{"key": "AWS_SECRET_ACCESS_KEY", "target": []string{"production"}}, map[string]any{"key": "GITHUB_TOKEN", "target": []string{"preview"}},
+				map[string]any{"key": "NEXTAUTH_SECRET", "target": []string{"production"}}, map[string]any{"key": "OPENAI_API_KEY", "target": []string{"production"}})
+		}},
+	} {
+		sent := finalized(t, collectFrom(t, f))
+		if len(sent.FactsOfKind("vercel.project")) < 2 {
+			t.Fatalf("%s: %d projects", name, len(sent.FactsOfKind("vercel.project")))
+		}
+		before := hashes(sent)
+		masked, err := scan.Clean(sent, nil)
+		if err != nil {
+			t.Fatalf("%s: a Vercel snapshot is refused: %v", name, err)
+		}
+		var names []string
+		for _, f := range sent.Facts {
+			names = append(names, f.ID, f.Name)
+			names = append(names, list(f.Details["env_keys"])...)
+		}
+		sort.Strings(names)
+		if masked != 0 {
+			t.Errorf("%s: %d value(s) of made-up data were masked as secrets; now: %v", name, masked, names)
+		}
+		for id, h := range hashes(sent) {
+			if before[id] != "" && before[id] != h {
+				t.Errorf("%s: cleaning changed the hash of %s", name, id)
+			}
+		}
+		// And the whole pipeline, which masks before anything is written.
+		whole, err := scan.Run(context.Background(), scan.Options{Collected: []collect.Result{collectFrom(t, f)}, Now: func() time.Time { return now }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(whole)
+		if strings.Contains(string(raw), "REDACTED") || strings.Contains(string(raw), "***") {
+			t.Errorf("%s: something of made-up data was masked by the scan", name)
 		}
 	}
 }
