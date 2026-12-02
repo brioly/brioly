@@ -273,6 +273,9 @@ func writeCloudflare(b *strings.Builder, g *graph) {
 			local := strAttr(t, "config_source") != "cloudflare"
 			_, known := t.Attributes["ingress"]
 			switch {
+			case local && !known && incomplete(g.snap, facts.Fact{Kind: "cloudflare.tunnel_configuration", Source: t.Source}):
+				fmt.Fprintf(b, "- Tunnel **%s**: its routes were not read — %s\n", displayName(t), evidence(t))
+				continue
 			case local && !known:
 				fmt.Fprintf(b, "- Tunnel **%s**: its routes are configured on the machine that runs it and the Cloudflare API does not have them — %s\n", displayName(t), evidence(t))
 				continue

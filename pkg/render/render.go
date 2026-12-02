@@ -625,12 +625,15 @@ const (
 
 func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 	var lines, zones []string
+	routes := false
 	// What was left out for serving only zones outside the token, by kind.
 	outside := map[string][]string{}
 	seen := map[string]bool{}
 	for _, c := range s.Coverage {
-		for _, name := range c.Outside {
-			outside[c.Kind] = append(outside[c.Kind], code(name))
+		if c.Connector == "cloudflare" {
+			for _, name := range c.Outside {
+				outside[c.Kind] = append(outside[c.Kind], code(name))
+			}
 		}
 		if c.Status == facts.CoverageComplete {
 			continue
@@ -638,10 +641,14 @@ func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 		// What the token was not given is not a failure. The entries that
 		// say so for a zone are those of what is in it: their region is
 		// the zone's account and name.
-		if c.Detail == facts.DetailNotGiven {
-			if _, name, ok := strings.Cut(c.Region, "/"); ok && !seen[name] {
+		if c.Connector == "cloudflare" && c.Detail == facts.DetailNotGiven {
+			_, name, inZone := strings.Cut(c.Region, "/")
+			switch {
+			case inZone && !seen[name]:
 				seen[name] = true
 				zones = append(zones, code(name))
+			case c.Kind == "cloudflare.worker_route":
+				routes = true
 			}
 			continue
 		}
@@ -667,6 +674,9 @@ func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 		if len(zones) > 0 {
 			sort.Strings(zones)
 			fmt.Fprintf(b, "- Zones the token was not given: %s\n", strings.Join(zones, ", "))
+		}
+		if routes {
+			b.WriteString("- Worker routes in those zones, so the routes of Workers are shown as not read\n")
 		}
 		for _, k := range []struct{ kind, noun string }{
 			{"cloudflare.worker", "Workers"}, {"cloudflare.pages_project", "Pages projects"}, {"cloudflare.tunnel", "Tunnels"},

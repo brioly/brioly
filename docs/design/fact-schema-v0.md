@@ -490,7 +490,7 @@ Cloudflare API(v4)를 API 토큰으로 읽습니다(`pkg/collect/cloudflare`, br
 
 - `env` 값은 step마다 한 번만 해석하고, 자기 자신으로 돌아오는 값은 "정해지지 않음"입니다. wrangler 설정 파일은 경로마다 한 번만 읽습니다. gitleaks에 묻는 것도 값마다 한 번입니다.
 - 한도에 닿으면 거기까지 읽은 것은 두고, coverage를 `partial`로 남기며 Detail에 **어느 한도인지**를 적습니다(`…/x.yml: reading stopped at a limit (4 MB of scripts and values per workflow); deploy targets beyond it are missing`). 같은 파일이면 항상 같은 곳에서 멈추고 같은 사실이 나옵니다(파일 이름 순, 고정된 한도).
-- **한도에 계속 닿는 레포의 결과**: 그 레포의 `code.ci_workflow`·`code.deploy_target`은 고칠 때까지 `partial`입니다. 그동안 (1) 그 레포의 workflow에서 지운 배포 대상이 "not read in this scan"으로 남고(지워진 것인지 한도 밖으로 밀린 것인지 구별할 수 없음), (2) `diff`가 그 레포의 변경 이벤트를 내지 않습니다(`partial` 영역의 기존 규칙). 한도는 실제 workflow가 닿지 않을 만큼 크게 잡았고, 닿는 파일은 문서의 "Incomplete scan"에 이름이 나옵니다. 측정: 모든 한도에 닿는 레포를 읽는 데 빠른 코어에서 약 2.5초.
+- **한도에 계속 닿는 레포의 결과**: 그 레포의 `code.ci_workflow`·`code.deploy_target`은 고칠 때까지 `partial`입니다. 그동안 (1) 그 레포의 workflow에서 지운 배포 대상이 "not read in this scan"으로 남고(지워진 것인지 한도 밖으로 밀린 것인지 구별할 수 없음), (2) `diff`가 그 레포의 변경 이벤트를 내지 않습니다(`partial` 영역의 기존 규칙). 한도는 실제 workflow가 닿지 않을 만큼 크게 잡았고, 닿는 파일은 문서의 "Not read"에 이름이 나옵니다. 측정: 모든 한도에 닿는 레포를 읽는 데 빠른 코어에서 약 2.5초.
 
 ### 연결 (`pkg/components/deploy.go`)
 

@@ -222,6 +222,11 @@ func escaped(s *facts.Snapshot) (*facts.Snapshot, error) {
 	for i, c := range s.Coverage {
 		c.Connector, c.Kind = Escape(c.Connector), Escape(c.Kind)
 		c.Scope, c.Region, c.Detail = Escape(c.Scope), Escape(c.Region), Escape(c.Detail)
+		outside := make([]string, len(c.Outside))
+		for j, name := range c.Outside {
+			outside[j] = Escape(name)
+		}
+		c.Outside = outside
 		out.Coverage[i] = c
 	}
 	out.Components = make([]facts.Component, len(s.Components))

@@ -702,7 +702,8 @@ func overviewPrompt(s *facts.Snapshot, relations []components.Relation, inferred
 	relJSON, _ := json.Marshal(rels)
 	var incomplete []string
 	for _, c := range s.Coverage {
-		if c.Status != facts.CoverageComplete {
+		// What a token was not given is not a gap of the scan.
+		if c.Status != facts.CoverageComplete && c.Detail != facts.DetailNotGiven {
 			incomplete = append(incomplete, c.Kind+" ("+c.Status+")")
 		}
 	}
