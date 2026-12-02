@@ -34,6 +34,7 @@ func Lifecycle(g *graph, raw *facts.Snapshot, data *lifecycle.Table) string {
 	items := lifecycle.Find(raw, raw.FinishedAt, data)
 	if len(items) == 0 {
 		b.WriteString("Nothing with a version that brioly tracks was found: no clusters, databases, function runtimes, base images or tracked frameworks.\n")
+		writeOutOfScope(&b, g.snap)
 		return b.String()
 	}
 	var attention, fine, unknown []lifecycle.Item
@@ -98,5 +99,6 @@ func Lifecycle(g *graph, raw *facts.Snapshot, data *lifecycle.Table) string {
 		"- A base image without a version in its tag (`node:latest`, a digest only) and images that are not official images.\n" +
 		vercel +
 		"- Whether a supported version has the latest patches.\n")
+	writeOutOfScope(&b, g.snap)
 	return b.String()
 }
