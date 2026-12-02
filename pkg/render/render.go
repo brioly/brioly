@@ -617,6 +617,10 @@ func incomplete(s *facts.Snapshot, f facts.Fact) bool {
 
 func writeCoverageWarnings(b *strings.Builder, s *facts.Snapshot) {
 	var lines []string
+	// What the credential was not given is said apart from what failed:
+	// by place, with the kinds that were not read there.
+	var places []string
+	kinds := map[string][]string{}
 	for _, c := range s.Coverage {
 		if c.Status == facts.CoverageComplete {
 			continue
@@ -625,16 +629,29 @@ func writeCoverageWarnings(b *strings.Builder, s *facts.Snapshot) {
 		if c.Region != "" {
 			where += "/" + c.Region
 		}
+		if c.Detail == facts.DetailNotGiven {
+			if _, ok := kinds[where]; !ok {
+				places = append(places, where)
+			}
+			kinds[where] = append(kinds[where], code(c.Kind))
+			continue
+		}
 		lines = append(lines, fmt.Sprintf("- %s in %s: **%s**", code(c.Kind), where, c.Status))
 	}
-	if len(lines) == 0 {
-		return
+	if len(lines) > 0 {
+		b.WriteString("> **Incomplete scan.** These parts could not be read. What an earlier scan saw of them is kept and marked \"not read\" or \"partly read in this scan\"; anything new in them is missing:\n>\n")
+		for _, l := range lines {
+			b.WriteString(">" + l[1:] + "\n")
+		}
+		b.WriteString("\n")
 	}
-	b.WriteString("> **Incomplete scan.** These parts could not be read. What an earlier scan saw of them is kept and marked \"not read\" or \"partly read in this scan\"; anything new in them is missing:\n>\n")
-	for _, l := range lines {
-		b.WriteString(">" + l[1:] + "\n")
+	if len(places) > 0 {
+		b.WriteString("> **Outside the token.** Not failures: the token was made without these, so they are not read. To have one read, give it to the token:\n>\n")
+		for _, where := range places {
+			b.WriteString("> - " + where + ": " + strings.Join(kinds[where], ", ") + "\n")
+		}
+		b.WriteString("\n")
 	}
-	b.WriteString("\n")
 }
 
 // byPriority orders listener rules by their numeric priority, the order in

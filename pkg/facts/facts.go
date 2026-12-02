@@ -161,6 +161,14 @@ const (
 	EdgeRunsOn = "runs_on"
 )
 
+// DetailNotGiven is the Detail of a coverage entry that is not complete
+// for one reason only: the source's credential was not given the place
+// (a Cloudflare API token made for some zones is refused everything in
+// the account's other zones). The status is the refusal as it is, so that
+// nothing in such a place counts as deleted and what was read of it before
+// is kept; documents list these apart from what failed.
+const DetailNotGiven = "not given to the token"
+
 // Coverage records what a collector managed to read for one
 // (connector, scope, region, kind). Missing facts are only "deleted" when
 // the matching coverage is complete.

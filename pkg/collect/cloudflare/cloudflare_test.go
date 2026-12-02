@@ -733,3 +733,113 @@ func TestABlockPageIsNotARefusalByTheAPI(t *testing.T) {
 		}
 	}
 }
+
+func notGiven(s *facts.Snapshot) (given, failed []facts.Coverage) {
+	for _, c := range s.Coverage {
+		switch {
+		case c.Status == facts.CoverageComplete:
+		case c.Detail == facts.DetailNotGiven:
+			given = append(given, c)
+		default:
+			failed = append(failed, c)
+		}
+	}
+	return given, failed
+}
+
+// A token made for some zones only, as the guide says to make it: Cloudflare
+// still lists the account's other zones and refuses everything in them.
+// That is not a failure of the scan and is not reported as one. It is still
+// "not read": nothing counts as deleted, what an earlier scan read is kept,
+// and the routes of Workers, which may be in that zone, are not claimed.
+func TestAZoneTheTokenWasNotGiven(t *testing.T) {
+	narrowed := func() *fake { return &fake{deny: []string{"/zones/" + zoneCom + "/"}} }
+	s := finalized(t, collectFrom(t, narrowed()))
+	given, failed := notGiven(s)
+	if len(failed) != 0 {
+		t.Errorf("reported as failures: %+v", failed)
+	}
+	kinds := map[string]bool{}
+	for _, c := range given {
+		kinds[c.Kind] = true
+	}
+	for _, k := range []string{"cloudflare.dns_record", "cloudflare.load_balancer", "cloudflare.zone_settings", "cloudflare.worker_route"} {
+		if !kinds[k] {
+			t.Errorf("%s is not marked as not given: %+v", k, given)
+		}
+	}
+	for _, f := range s.Facts {
+		if f.Kind == "cloudflare.worker" {
+			if _, ok := f.Attributes["routes"]; ok {
+				t.Errorf("%s is said to have routes %v although a zone was not looked into", f.Name, f.Attributes["routes"])
+			}
+		}
+	}
+	byID(t, s, "cloudflare:dns/"+accountID+"/example.org/A/www.example.org") // the zone it was given is read
+	arch := documents(t, s)[render.ArchitectureFile]
+	if strings.Contains(arch, "Incomplete scan") || !strings.Contains(arch, "**Outside the token.**") {
+		t.Errorf("the document does not say it apart from failures:\n%s", arch[:min(len(arch), 700)])
+	}
+	if ev := diff.Compare(s, finalized(t, collectFrom(t, narrowed()))).Events; len(ev) != 0 {
+		t.Errorf("a second scan with the same token reports changes: %+v", ev)
+	}
+
+	// The token read the zone before and was narrowed since.
+	prev := finalized(t, collectFrom(t, &fake{}))
+	for _, e := range diff.Compare(prev, s).Events {
+		if e.Type == diff.FactRemoved {
+			t.Errorf("%s is reported as deleted", e.Subject)
+		}
+	}
+	s.CarryForward(prev)
+	if err := s.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	if f := byID(t, s, "cloudflare:dns/"+accountID+"/example.com/CNAME/api.example.com"); f.Stale != facts.StaleNotRead {
+		t.Errorf("the record read before is %q, want kept and marked not read", f.Stale)
+	}
+	if len(s.Facts) != len(prev.Facts) {
+		t.Errorf("%d facts after carrying forward, %d before", len(s.Facts), len(prev.Facts))
+	}
+}
+
+// Refusals that are failures stay failures: a token that reads no zone at
+// all lacks permissions, a 401 is a token that is not accepted, and one
+// refused read is one missing permission.
+func TestRefusalsThatAreNotAZoneLeftOut(t *testing.T) {
+	for name, f := range map[string]*fake{
+		"no zone is read":  {deny: []string{"/settings", "/dns_records", "/zones/" + zoneCom + "/load_balancers", "/zones/" + zoneOrg + "/load_balancers"}},
+		"not accepted":     {reject: map[string]int{"/zones/" + zoneCom + "/": 401}},
+		"one permission":   {deny: []string{"/zones/" + zoneCom + "/dns_records"}},
+		"all but one":      {deny: []string{"/zones/" + zoneCom + "/dns_records", "/zones/" + zoneCom + "/settings", "/zones/" + zoneCom + "/workers/routes"}},
+		"not from the API": {block: []string{"/zones/" + zoneCom + "/"}},
+		"passing failures": {fail: []string{"/zones/" + zoneCom + "/"}},
+	} {
+		s := finalized(t, collectFrom(t, f))
+		given, failed := notGiven(s)
+		if len(given) != 0 || len(failed) == 0 {
+			t.Errorf("%s: %d entries marked as not given, %d as failures", name, len(given), len(failed))
+		}
+		if arch := documents(t, s)[render.ArchitectureFile]; !strings.Contains(arch, "Incomplete scan") || strings.Contains(arch, "Outside the token") {
+			t.Errorf("%s: the document does not report a failure", name)
+		}
+	}
+}
+
+// A failure next to a zone that was not given is still said: the entry
+// they share names the failure.
+func TestAFailureIsSaidBeforeWhatWasNotGiven(t *testing.T) {
+	s := finalized(t, collectFrom(t, &fake{deny: []string{"/zones/" + zoneCom + "/"}, fail: []string{"/zones/" + zoneOrg + "/settings", "/zones/" + zoneOrg + "/workers/routes"}}))
+	given, failed := notGiven(s)
+	kinds := map[string]bool{}
+	for _, c := range failed {
+		kinds[c.Kind] = true
+	}
+	if !kinds["cloudflare.zone_settings"] || !kinds["cloudflare.worker_route"] {
+		t.Errorf("the failures are hidden: failed %+v, not given %+v", failed, given)
+	}
+	arch := documents(t, s)[render.ArchitectureFile]
+	if !strings.Contains(arch, "Incomplete scan") || !strings.Contains(arch, "Outside the token") {
+		t.Error("the document does not say both")
+	}
+}
