@@ -270,15 +270,20 @@ func writeCloudflare(b *strings.Builder, g *graph) {
 	if len(tunnels) > 0 {
 		b.WriteString("### Tunnels\n\nA tunnel is a connection the origin's side opens outward to Cloudflare; the host names below are published through it.\n\n")
 		for _, t := range tunnels {
-			if strAttr(t, "config_source") != "cloudflare" {
-				fmt.Fprintf(b, "- Tunnel **%s**: its routes are configured on the machine that runs it and cannot be read from the Cloudflare API — %s\n", displayName(t), evidence(t))
+			local := strAttr(t, "config_source") != "cloudflare"
+			_, known := t.Attributes["ingress"]
+			switch {
+			case local && !known:
+				fmt.Fprintf(b, "- Tunnel **%s**: its routes are configured on the machine that runs it and the Cloudflare API does not have them — %s\n", displayName(t), evidence(t))
 				continue
-			}
-			if _, ok := t.Attributes["ingress"]; !ok {
+			case !known:
 				fmt.Fprintf(b, "- Tunnel **%s**: its routes were not read — %s\n", displayName(t), evidence(t))
 				continue
+			case local:
+				fmt.Fprintf(b, "- Tunnel **%s** (configured on the machine that runs it; these are the routes it reported) — %s\n", displayName(t), evidence(t))
+			default:
+				fmt.Fprintf(b, "- Tunnel **%s** — %s\n", displayName(t), evidence(t))
 			}
-			fmt.Fprintf(b, "- Tunnel **%s** — %s\n", displayName(t), evidence(t))
 			for _, rule := range listAttr(t, "ingress") {
 				fmt.Fprintf(b, "  - %s\n", code(rule))
 			}

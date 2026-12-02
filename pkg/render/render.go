@@ -349,7 +349,7 @@ func writeClusterWorkloads(b *strings.Builder, g *graph, clusters []facts.Fact) 
 			}
 			switch {
 			case tried:
-				fmt.Fprintf(b, "The Kubernetes API of **%s** could not be read in this scan (see \"Exceptions\" at the end): what runs in it is known only from manifests in the scanned repositories.\n\n", displayName(c))
+				fmt.Fprintf(b, "The Kubernetes API of **%s** could not be read in this scan (see \"Not read\" at the end): what runs in it is known only from manifests in the scanned repositories.\n\n", displayName(c))
 			case clusterRead(g, c):
 				fmt.Fprintf(b, "No workloads run in **%s** outside the system namespaces.\n\n", displayName(c))
 			default:
@@ -615,10 +615,13 @@ func incomplete(s *facts.Snapshot, f facts.Fact) bool {
 	return false
 }
 
-// exceptionsTitle heads the last section of a document: what the scan
-// could not read, and what it left out because the credential was not
-// given it. Documents that have neither have no such section.
-const exceptionsTitle = "Exceptions"
+// A document ends with what the scan did not read, when there is any:
+// "Not read" lists what could not be read, and "Out of scope" names what
+// was left out because the credential was not given it.
+const (
+	notReadTitle    = "Not read"
+	outOfScopeTitle = "Out of scope"
+)
 
 func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 	var lines, zones, tunnels []string
@@ -654,24 +657,21 @@ func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 	if !strings.HasSuffix(b.String(), "\n\n") {
 		b.WriteString("\n")
 	}
-	b.WriteString("## " + exceptionsTitle + "\n\n")
 	if len(lines) > 0 {
-		b.WriteString("**Incomplete scan.** These parts could not be read. What an earlier scan saw of them is kept and marked \"not read\" or \"partly read in this scan\"; anything new in them is missing:\n\n")
+		b.WriteString("## " + notReadTitle + "\n\n")
+		b.WriteString("These parts could not be read. What an earlier scan saw of them is kept and marked \"not read\" or \"partly read in this scan\"; anything new in them is missing:\n\n")
 		b.WriteString(strings.Join(lines, "\n") + "\n\n")
 	}
-	are := func(names []string, one, many string) string {
-		if len(names) == 1 {
-			return one
+	if len(zones)+len(tunnels) > 0 {
+		b.WriteString("## " + outOfScopeTitle + "\n\n")
+		if len(zones) > 0 {
+			sort.Strings(zones)
+			fmt.Fprintf(b, "- Zones the token was not given: %s\n", strings.Join(zones, ", "))
 		}
-		return many
-	}
-	if len(zones) > 0 {
-		sort.Strings(zones)
-		fmt.Fprintf(b, "%s %s out of scope: the token was not given %s.\n\n", strings.Join(zones, ", "), are(zones, "is", "are"), are(zones, "it", "them"))
-	}
-	if len(tunnels) > 0 {
-		sort.Strings(tunnels)
-		fmt.Fprintf(b, "%s %s %s out of scope: %s only host names in zones the token was not given.\n\n", are(tunnels, "Tunnel", "Tunnels"), strings.Join(tunnels, ", "), are(tunnels, "is", "are"), are(tunnels, "it serves", "they serve"))
+		if len(tunnels) > 0 {
+			sort.Strings(tunnels)
+			fmt.Fprintf(b, "- Tunnels that serve only those zones: %s\n", strings.Join(tunnels, ", "))
+		}
 	}
 	// A document ends with one newline.
 	out := strings.TrimRight(b.String(), "\n") + "\n"

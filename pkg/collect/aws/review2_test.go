@@ -486,7 +486,7 @@ func TestExposureDoesNotClaimRulesForDeniedKinds(t *testing.T) {
 	cut := func(doc []byte) string {
 		s := string(doc)
 		s = s[strings.Index(s, "## Findings"):]
-		if i := strings.Index(s, "## Exceptions"); i >= 0 {
+		if i := strings.Index(s, "## Not read"); i >= 0 {
 			s = strings.TrimRight(s[:i], "\n") + "\n"
 		}
 		return s
