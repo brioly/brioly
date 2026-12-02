@@ -98,7 +98,7 @@ func TestGenerateReadsVercel(t *testing.T) {
 		t.Errorf("stderr: %s", stderr.String())
 	}
 	arch = read("architecture.md")
-	if !strings.Contains(arch, "| web (not read in this scan) | nextjs |") || !strings.Contains(arch, "**Incomplete scan.**") {
+	if !strings.Contains(arch, "| web (not read in this scan) | nextjs |") || !strings.Contains(arch, "## Not read") {
 		t.Errorf("architecture.md after the token stopped working:\n%s", arch)
 	}
 	if all := everything(stdout.String() + stderr.String()); strings.Contains(all, token) || strings.Contains(all, value) {

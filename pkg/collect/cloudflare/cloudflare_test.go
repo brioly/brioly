@@ -823,9 +823,9 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	}
 	byID(t, s, "cloudflare:dns/"+accountID+"/example.org/A/www.example.org") // the zone it was given is read
 	arch := documents(t, s)[render.ArchitectureFile]
-	end := "\n\n## Exceptions\n\n`example.com` is out of scope: the token was not given it.\n\n" +
-		"Tunnel `office` is out of scope: it serves only host names in zones the token was not given.\n"
-	if strings.Contains(arch, "Incomplete scan") || !strings.HasSuffix(arch, end) || strings.Contains(arch, accountID) || strings.Contains(arch, "grafana.example.com") {
+	end := "\n\n## Out of scope\n\n- Zones the token was not given: `example.com`\n" +
+		"- Tunnels that serve only those zones: `office`\n"
+	if strings.Contains(arch, "## Not read") || strings.Contains(arch, "| example.com") || strings.Count(arch, "`example.com`") != 1 || !strings.HasSuffix(arch, end) || strings.Contains(arch, accountID) || strings.Contains(arch, "grafana.example.com") {
 		t.Errorf("the document does not end with it, apart from failures:\n%s", arch[max(0, len(arch)-700):])
 	}
 	if _, ok := s.FactByID(office); ok {
@@ -839,11 +839,11 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	}
 
 	// The token read the zone before and was narrowed since: what is in
-	// the zone is kept as not read. The tunnel is no longer collected,
-	// which shows as one removal.
+	// the zone is kept as not read. The zone itself and the tunnel are no
+	// longer collected, which shows as a removal each.
 	prev := finalized(t, collectFrom(t, &fake{}))
 	for _, e := range diff.Compare(prev, s).Events {
-		if e.Type == diff.FactRemoved && e.Subject != office {
+		if e.Type == diff.FactRemoved && e.Subject != office && e.Subject != "cloudflare:zone/"+accountID+"/example.com" {
 			t.Errorf("%s is reported as deleted", e.Subject)
 		}
 	}
@@ -854,7 +854,7 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	if f := byID(t, s, "cloudflare:dns/"+accountID+"/example.com/CNAME/api.example.com"); f.Stale != facts.StaleNotRead {
 		t.Errorf("the record read before is %q, want kept and marked not read", f.Stale)
 	}
-	if len(s.Facts) != len(prev.Facts)-1 {
+	if len(s.Facts) != len(prev.Facts)-2 {
 		t.Errorf("%d facts after carrying forward, %d before", len(s.Facts), len(prev.Facts))
 	}
 }
@@ -876,7 +876,7 @@ func TestRefusalsThatAreNotAZoneLeftOut(t *testing.T) {
 		if len(given) != 0 || len(failed) == 0 {
 			t.Errorf("%s: %d entries marked as not given, %d as failures", name, len(given), len(failed))
 		}
-		if arch := documents(t, s)[render.ArchitectureFile]; !strings.Contains(arch, "Incomplete scan") || strings.Contains(arch, "out of scope") {
+		if arch := documents(t, s)[render.ArchitectureFile]; !strings.Contains(arch, "## Not read") || strings.Contains(arch, "## Out of scope") {
 			t.Errorf("%s: the document does not report a failure", name)
 		}
 	}
@@ -895,7 +895,7 @@ func TestAFailureIsSaidBeforeWhatWasNotGiven(t *testing.T) {
 		t.Errorf("the failures are hidden: failed %+v, not given %+v", failed, given)
 	}
 	arch := documents(t, s)[render.ArchitectureFile]
-	if !strings.Contains(arch, "Incomplete scan") || !strings.Contains(arch, "out of scope") {
+	if !strings.Contains(arch, "## Not read") || !strings.Contains(arch, "## Out of scope") {
 		t.Error("the document does not say both")
 	}
 }

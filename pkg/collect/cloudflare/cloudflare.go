@@ -455,7 +455,25 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 			// not read is not looked into for routes.
 			r.settingsErr, r.recsErr, r.lbsErr, r.err = mark(r.settingsErr), mark(r.recsErr), mark(r.lbsErr), mark(r.err)
 		}
-		s.zone(z, r.settings, r.settingsErr)
+		// A zone has a fact when something of it was read. One the token
+		// was not given has none: it is named as out of scope, from the
+		// entries of what is in it. One of which nothing could be read
+		// for another reason has none in this scan either, and the zones
+		// are then not all known: what an earlier scan saw of it is kept.
+		// Otherwise a zone outside the token would come and go with every
+		// read of it that fails in another way than a refusal.
+		outside := someRead && refusedZone(reads[i].settingsErr, reads[i].recsErr, reads[i].lbsErr)
+		nothing := someRead && r.settingsErr != nil && r.recsErr != nil && r.lbsErr != nil
+		if nothing && !outside {
+			err := r.settingsErr
+			for _, e := range []error{r.recsErr, r.lbsErr} {
+				if stable(err) && !stable(e) {
+					err = e
+				}
+			}
+			s.at("", "cloudflare.zone").fail(err, "nothing of a listed zone could be read")
+		}
+		s.zone(z, r.settings, r.settingsErr, !nothing)
 		s.records(z, r.recs, r.recsErr)
 		s.loadBalancers(z, r.lbs, r.lbsErr)
 		rs, err := r.routes, r.err
@@ -611,7 +629,7 @@ func routePattern(pattern string) string {
 // account because the same zone name can exist in two accounts.
 func region(z zone) string { return z.Account.ID + "/" + z.Name }
 
-func (s *scan) zone(z zone, settings []setting, err error) {
+func (s *scan) zone(z zone, settings []setting, err error, keep bool) {
 	id := ZoneID(z.Account.ID, z.Name)
 	f := s.fact("", id, "cloudflare.zone", z.Name, "zones/"+z.Name)
 	f.Attributes["zone_type"] = z.Type
@@ -641,6 +659,9 @@ func (s *scan) zone(z zone, settings []setting, err error) {
 		case "min_tls_version":
 			f.Attributes["min_tls_version"] = v
 		}
+	}
+	if !keep {
+		return
 	}
 	s.res.Facts = append(s.res.Facts, f)
 }

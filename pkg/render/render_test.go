@@ -114,7 +114,7 @@ func TestArchitectureContent(t *testing.T) {
 	g := newGraph(testSnapshot(t))
 	doc := Architecture(g, Diagram(g))
 	for _, want := range []string{
-		"Incomplete scan", "`aws.lambda.function` in 111122223333/ap-northeast-2: **denied**",
+		"## Not read", "`aws.lambda.function` in 111122223333/ap-northeast-2: **denied**",
 		"### VPC prod", "| public-a | 10.0.0.0/24 | ap-northeast-2a | public |",
 		"target group api (HTTP:8080, health check `/healthz`) → api",
 		"| api |  | FARGATE | api (acme/api) ports [8080] |",
