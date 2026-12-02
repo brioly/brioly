@@ -123,6 +123,9 @@ func Clean(snap, previous *facts.Snapshot) (int, error) {
 		text(&c.Region)
 		text(&c.Kind)
 		text(&c.Detail)
+		for j := range c.Outside {
+			text(&c.Outside[j])
+		}
 	}
 	text(&snap.ID)
 	text(&snap.CollectorVersion)

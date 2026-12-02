@@ -179,6 +179,11 @@ type Coverage struct {
 	Kind      string `json:"kind"`
 	Status    string `json:"status"`
 	Detail    string `json:"detail,omitempty"`
+	// Outside names what was listed and left out on purpose, because all
+	// it serves is in places the credential was not given (a Cloudflare
+	// Tunnel whose host names are all in zones outside the token). No
+	// fact is kept of these; documents name them as out of scope.
+	Outside []string `json:"outside,omitempty"`
 }
 
 // NewObserved returns an observed fact with the schema version set and empty

@@ -200,9 +200,9 @@ func TestCollect(t *testing.T) {
 	if _, has := legacy.Attributes["ingress"]; has || legacy.Attributes["config_source"] != "local" {
 		t.Errorf("a locally configured tunnel has no readable routes: %v", legacy.Attributes)
 	}
-	for _, c := range f.calls {
-		if strings.Contains(c, localID+"/configurations") {
-			t.Error("the configuration of a locally configured tunnel should not be requested")
+	for _, c := range s.Coverage {
+		if c.Status != facts.CoverageComplete {
+			t.Errorf("a locally configured tunnel whose routes the API does not have is a failure: %+v", c)
 		}
 	}
 
@@ -734,6 +734,52 @@ func TestABlockPageIsNotARefusalByTheAPI(t *testing.T) {
 	}
 }
 
+const office = "cloudflare:tunnel/" + accountID + "/" + tunnelID
+
+// A tunnel configured on the machine that runs it: when its connector
+// reported the configuration, the API has it and the routes are known. One
+// that serves a zone the token was given, or a name in no zone brioly was
+// shown, is not left out.
+func TestALocallyConfiguredTunnelThatReportedItsRoutes(t *testing.T) {
+	report := func(hosts ...string) func(map[string]any) {
+		return func(data map[string]any) {
+			var ingress []any
+			for _, h := range hosts {
+				ingress = append(ingress, map[string]any{"hostname": h, "service": "http://localhost:8080"})
+			}
+			ingress = append(ingress, map[string]any{"service": "http_status:404"})
+			data["/accounts/"+accountID+"/cfd_tunnel/"+localID+"/configurations"] = map[string]any{"source": "local", "config": map[string]any{"ingress": ingress}}
+		}
+	}
+	legacy := "cloudflare:tunnel/" + accountID + "/" + localID
+	s := finalized(t, collectFrom(t, &fake{change: report("old.example.org")}))
+	f := byID(t, s, legacy)
+	if got := list(f.Attributes["ingress"]); f.Attributes["config_source"] != "local" || !reflect.DeepEqual(got, []string{"old.example.org -> http://localhost:8080", "* -> http_status:404"}) {
+		t.Errorf("tunnel = %v", f.Attributes)
+	}
+	for name, hosts := range map[string][]string{
+		"a zone it was given too": {"old.example.com", "old.example.org"},
+		"a name in no zone":       {"old.example.com", "old.example.net"},
+		"only a name in no zone":  {"old.example.net"},
+	} {
+		s := finalized(t, collectFrom(t, &fake{deny: []string{"/zones/" + zoneCom + "/"}, change: report(hosts...)}))
+		if _, ok := s.FactByID(legacy); !ok {
+			t.Errorf("%s: the tunnel is left out", name)
+		}
+	}
+	s = finalized(t, collectFrom(t, &fake{deny: []string{"/zones/" + zoneCom + "/"}, change: report("old.example.com", "*.example.com")}))
+	if _, ok := s.FactByID(legacy); ok {
+		t.Error("a tunnel that serves only the zone the token was not given is kept")
+	}
+	var outside []string
+	for _, c := range s.Coverage {
+		outside = append(outside, c.Outside...)
+	}
+	if !reflect.DeepEqual(outside, []string{"legacy", "office"}) {
+		t.Errorf("named as left out: %v", outside)
+	}
+}
+
 func notGiven(s *facts.Snapshot) (given, failed []facts.Coverage) {
 	for _, c := range s.Coverage {
 		switch {
@@ -777,17 +823,27 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	}
 	byID(t, s, "cloudflare:dns/"+accountID+"/example.org/A/www.example.org") // the zone it was given is read
 	arch := documents(t, s)[render.ArchitectureFile]
-	if strings.Contains(arch, "Incomplete scan") || !strings.HasSuffix(arch, "\n\n> `example.com` is out of scope: the token was not given it.\n") || strings.Contains(arch, accountID) {
-		t.Errorf("the document does not say it apart from failures:\n%s", arch[:min(len(arch), 700)])
+	end := "\n\n## Exceptions\n\n`example.com` is out of scope: the token was not given it.\n\n" +
+		"Tunnel `office` is out of scope: it serves only host names in zones the token was not given.\n"
+	if strings.Contains(arch, "Incomplete scan") || !strings.HasSuffix(arch, end) || strings.Contains(arch, accountID) || strings.Contains(arch, "grafana.example.com") {
+		t.Errorf("the document does not end with it, apart from failures:\n%s", arch[max(0, len(arch)-700):])
+	}
+	if _, ok := s.FactByID(office); ok {
+		t.Error("a tunnel that serves only the zone the token was not given is kept")
+	}
+	if _, ok := s.FactByID("cloudflare:tunnel/" + accountID + "/" + localID); !ok {
+		t.Error("a tunnel whose host names are not known is left out")
 	}
 	if ev := diff.Compare(s, finalized(t, collectFrom(t, narrowed()))).Events; len(ev) != 0 {
 		t.Errorf("a second scan with the same token reports changes: %+v", ev)
 	}
 
-	// The token read the zone before and was narrowed since.
+	// The token read the zone before and was narrowed since: what is in
+	// the zone is kept as not read. The tunnel is no longer collected,
+	// which shows as one removal.
 	prev := finalized(t, collectFrom(t, &fake{}))
 	for _, e := range diff.Compare(prev, s).Events {
-		if e.Type == diff.FactRemoved {
+		if e.Type == diff.FactRemoved && e.Subject != office {
 			t.Errorf("%s is reported as deleted", e.Subject)
 		}
 	}
@@ -798,7 +854,7 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	if f := byID(t, s, "cloudflare:dns/"+accountID+"/example.com/CNAME/api.example.com"); f.Stale != facts.StaleNotRead {
 		t.Errorf("the record read before is %q, want kept and marked not read", f.Stale)
 	}
-	if len(s.Facts) != len(prev.Facts) {
+	if len(s.Facts) != len(prev.Facts)-1 {
 		t.Errorf("%d facts after carrying forward, %d before", len(s.Facts), len(prev.Facts))
 	}
 }

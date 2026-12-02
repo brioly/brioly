@@ -228,6 +228,8 @@ type reading struct {
 	part bool
 	// transient says an error was not a refusal: it may be gone next time.
 	transient bool
+	// outside names what was listed and left out (facts.Coverage.Outside).
+	outside []string
 }
 
 func (r *reading) ok() { r.read = true }
@@ -299,6 +301,9 @@ type scan struct {
 	cov  map[covKey]*reading
 	// lbAccount remembers the account of each load balancer fact.
 	lbAccount map[string]string
+	// notGiven and given are the names of each account's zones that the
+	// token was not given (refusedZone) and of the others.
+	notGiven, given map[string][]string
 }
 
 // at returns the coverage entry of a kind in a region, making it.
@@ -334,7 +339,7 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 	if opts.Now.IsZero() {
 		opts.Now = time.Now()
 	}
-	s := &scan{ctx: ctx, api: api, opts: opts, cov: map[covKey]*reading{}, lbAccount: map[string]string{}}
+	s := &scan{ctx: ctx, api: api, opts: opts, cov: map[covKey]*reading{}, lbAccount: map[string]string{}, notGiven: map[string][]string{}, given: map[string][]string{}}
 
 	zones, zonesErr := list[zone](ctx, api, "/zones", "/zones", 50)
 	if zonesErr != nil {
@@ -435,6 +440,11 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 	for i, z := range zones {
 		r := reads[i]
 		if someRead && refusedZone(r.settingsErr, r.recsErr, r.lbsErr) {
+			s.notGiven[z.Account.ID] = append(s.notGiven[z.Account.ID], lower(z.Name))
+		} else {
+			s.given[z.Account.ID] = append(s.given[z.Account.ID], lower(z.Name))
+		}
+		if someRead && refusedZone(r.settingsErr, r.recsErr, r.lbsErr) {
 			mark := func(err error) error {
 				if err == nil {
 					return nil
@@ -532,7 +542,10 @@ func Unread(detail string, refused bool) collect.Result {
 
 func (s *scan) cover(k covKey) {
 	r := s.cov[k]
-	c := facts.Coverage{Connector: Connector, Scope: Scope, Region: k.region, Kind: k.kind, Status: facts.CoverageComplete}
+	c := facts.Coverage{Connector: Connector, Scope: Scope, Region: k.region, Kind: k.kind, Status: facts.CoverageComplete, Outside: facts.SortedStrings(r.outside)}
+	if len(c.Outside) == 0 {
+		c.Outside = nil
+	}
 	if r.err != nil {
 		c.Detail = r.err.Error()
 		if r.note != "" {
@@ -855,33 +868,74 @@ func (s *scan) tunnels(accountID string) {
 			f.Volatile = map[string]any{"status": t.Status}
 		}
 		// A tunnel configured on the machine that runs it keeps its routes
-		// there: the API does not have them.
+		// there. The API has them only when the connector reported them:
+		// when it has none, the routes are not known, which is not a
+		// failure and not "no routes".
 		f.Attributes["config_source"] = "local"
 		if t.RemoteConfig {
 			f.Attributes["config_source"] = "cloudflare"
-			cfg, err := one[tunnelConfig](s.ctx, s.api, "/accounts/{account}/cfd_tunnel/{tunnel}/configurations", base+"/"+url.PathEscape(t.ID)+"/configurations")
-			s.part(accountID, coverTunnelConfig, err, accountID, kind, "the routes of tunnels were not read")
-			switch {
-			case err != nil:
-			case cfg.Config != nil:
-				ingress := []string{}
-				for _, in := range cfg.Config.Ingress {
-					host := lower(in.Hostname)
-					if host == "" {
-						host = "*"
-					}
-					if in.Path != "" {
-						host += " (some paths)"
-					}
-					ingress = append(ingress, host+" -> "+origin(in.Service))
+		}
+		cfg, err := one[tunnelConfig](s.ctx, s.api, "/accounts/{account}/cfd_tunnel/{tunnel}/configurations", base+"/"+url.PathEscape(t.ID)+"/configurations")
+		if !t.RemoteConfig && errors.Is(err, ErrNotFound) {
+			err = nil
+		}
+		s.part(accountID, coverTunnelConfig, err, accountID, kind, "the routes of tunnels were not read")
+		var hosts []string
+		switch {
+		case err != nil:
+		case cfg.Config != nil:
+			ingress := []string{}
+			for _, in := range cfg.Config.Ingress {
+				host := lower(in.Hostname)
+				if host == "" {
+					host = "*"
+				} else {
+					hosts = append(hosts, host)
 				}
-				f.Attributes["ingress"] = ingress
-			default:
-				f.Attributes["ingress"] = []string{}
+				if in.Path != "" {
+					host += " (some paths)"
+				}
+				ingress = append(ingress, host+" -> "+origin(in.Service))
 			}
+			f.Attributes["ingress"] = ingress
+		case t.RemoteConfig:
+			f.Attributes["ingress"] = []string{}
+		}
+		// A tunnel belongs to the account, not to a zone, so a token made
+		// for some zones is shown every tunnel. One that serves only host
+		// names in zones the token was not given is left out and named.
+		if s.servesOnlyWhatWasNotGiven(accountID, hosts) {
+			cov.outside = append(cov.outside, t.Name)
+			continue
 		}
 		s.res.Facts = append(s.res.Facts, f)
 	}
+}
+
+// servesOnlyWhatWasNotGiven reports whether there are host names and each
+// is in a zone of the account that the token was not given. A host name
+// in no zone brioly was shown counts as given: nothing says it is outside.
+func (s *scan) servesOnlyWhatWasNotGiven(accountID string, hosts []string) bool {
+	if len(hosts) == 0 || len(s.notGiven[accountID]) == 0 {
+		return false
+	}
+	in := func(host string, zones []string) int {
+		best := 0
+		for _, z := range zones {
+			if (host == z || strings.HasSuffix(host, "."+z)) && len(z) > best {
+				best = len(z)
+			}
+		}
+		return best
+	}
+	for _, h := range hosts {
+		// The longest zone that holds the name decides, for a zone that
+		// is a subdomain of another.
+		if out := in(h, s.notGiven[accountID]); out == 0 || out < in(h, s.given[accountID]) {
+			return false
+		}
+	}
+	return true
 }
 
 // builtin matches the tunnel services that are not addresses, such as
