@@ -3,10 +3,12 @@ package render
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/brioly/brioly/pkg/components"
 	"github.com/brioly/brioly/pkg/facts"
 )
 
@@ -500,5 +502,74 @@ func TestComponentsAreListedByWhereTheyRun(t *testing.T) {
 	}
 	if !strings.Contains(doc, "### Kubernetes workloads declared in repositories") || !strings.Contains(doc, "| web | Deployment | shop | `k8s/deployment.yaml` |") {
 		t.Errorf("the declared workload is not under Compute:\n%s", doc)
+	}
+}
+
+// AWS read in one scan and the cluster's API in another, put together: the
+// Kubernetes cluster whose API was read at the EKS cluster's endpoint is
+// that cluster. Its workloads are drawn inside the EKS cluster, in its VPC,
+// and listed with it; the cluster is not shown a second time.
+func TestAClusterReadThroughItsAPIIsItsEKSCluster(t *testing.T) {
+	now := time.Unix(0, 0)
+	mk := func(id, kind, name string, src facts.Source, attrs map[string]any) facts.Fact {
+		f := facts.NewObserved(id, kind, name, src, facts.SourceRef{Type: facts.RefARN, Value: id}, now)
+		for k, v := range attrs {
+			f.Attributes[k] = v
+		}
+		return f
+	}
+	aws := facts.Source{Connector: "aws", Scope: "1", Region: "r"}
+	kube := facts.Source{Connector: "kubernetes", Scope: "prod-context"}
+	const host = "abc123.gr7.r.eks.amazonaws.com"
+	build := func(endpoint string) (*facts.Snapshot, string, string) {
+		s := &facts.Snapshot{
+			Facts: []facts.Fact{
+				mk("aws:vpc", "aws.ec2.vpc", "vpc", aws, nil),
+				mk("aws:eks", "aws.eks.cluster", "shop", aws, map[string]any{"version": "1.37", "endpoint_host": endpoint}),
+				mk("k8s:cluster:"+host, "k8s.cluster", "prod-context", kube, map[string]any{"version": "1.37", "server": host}),
+				mk("k8s:web", "k8s.workload", "web", kube, map[string]any{"workload_kind": "Deployment", "namespace": "shop"}),
+			},
+			Edges: []facts.Edge{
+				facts.NewEdge(facts.EdgeContains, "aws:vpc", "aws:eks", facts.Derivation{Type: facts.Observed}, nil),
+				facts.NewEdge(facts.EdgeRunsOn, "k8s:web", "k8s:cluster:"+host, facts.Derivation{Type: facts.Observed}, nil),
+			},
+			Coverage: []facts.Coverage{{Connector: "kubernetes", Scope: "prod-context", Kind: "k8s.workload", Status: facts.CoverageComplete}},
+		}
+		if err := s.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		components.Build(s, nil)
+		if err := s.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		g := newGraph(s)
+		return s, Diagram(g), Architecture(g, "")
+	}
+	eks, api, web := nodeID("aws:eks"), nodeID("k8s:cluster:"+host), nodeID("k8s:web")
+
+	s, d, arch := build(host)
+	if !strings.Contains(d, "subgraph "+eks+"[") || strings.Contains(d, api) || strings.Index(d, web) < strings.Index(d, "subgraph "+eks) {
+		t.Errorf("the workload is not drawn inside the EKS cluster, or the cluster is drawn twice:\n%s", d)
+	}
+	if strings.Contains(arch, "### Kubernetes clusters") || !strings.Contains(arch, "Workloads in **shop**, read from its API server") || strings.Contains(arch, "was not read") {
+		t.Errorf("the workloads are not listed with the EKS cluster:\n%s", arch)
+	}
+	platforms := 0
+	for _, c := range s.Components {
+		if c.Role == components.RolePlatform {
+			platforms++
+			if c.Anchor != "aws:eks" || !slices.Contains(c.Members, "k8s:cluster:"+host) {
+				t.Errorf("platform component = %+v", c)
+			}
+		}
+	}
+	if platforms != 1 {
+		t.Errorf("%d platform components, want the one cluster", platforms)
+	}
+
+	// Another endpoint: two clusters, as before.
+	_, d, arch = build("other.gr7.r.eks.amazonaws.com")
+	if !strings.Contains(d, api) || !strings.Contains(arch, "### Kubernetes clusters") {
+		t.Errorf("clusters with different endpoints are taken for one:\n%s", d)
 	}
 }
