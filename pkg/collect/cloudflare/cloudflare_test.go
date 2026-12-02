@@ -777,7 +777,7 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	}
 	byID(t, s, "cloudflare:dns/"+accountID+"/example.org/A/www.example.org") // the zone it was given is read
 	arch := documents(t, s)[render.ArchitectureFile]
-	if strings.Contains(arch, "Incomplete scan") || !strings.Contains(arch, "**Outside the token.**") {
+	if strings.Contains(arch, "Incomplete scan") || !strings.HasSuffix(arch, "\n\n> `example.com` is out of scope: the token was not given it.\n") || strings.Contains(arch, accountID) {
 		t.Errorf("the document does not say it apart from failures:\n%s", arch[:min(len(arch), 700)])
 	}
 	if ev := diff.Compare(s, finalized(t, collectFrom(t, narrowed()))).Events; len(ev) != 0 {
@@ -820,7 +820,7 @@ func TestRefusalsThatAreNotAZoneLeftOut(t *testing.T) {
 		if len(given) != 0 || len(failed) == 0 {
 			t.Errorf("%s: %d entries marked as not given, %d as failures", name, len(given), len(failed))
 		}
-		if arch := documents(t, s)[render.ArchitectureFile]; !strings.Contains(arch, "Incomplete scan") || strings.Contains(arch, "Outside the token") {
+		if arch := documents(t, s)[render.ArchitectureFile]; !strings.Contains(arch, "Incomplete scan") || strings.Contains(arch, "out of scope") {
 			t.Errorf("%s: the document does not report a failure", name)
 		}
 	}
@@ -839,7 +839,7 @@ func TestAFailureIsSaidBeforeWhatWasNotGiven(t *testing.T) {
 		t.Errorf("the failures are hidden: failed %+v, not given %+v", failed, given)
 	}
 	arch := documents(t, s)[render.ArchitectureFile]
-	if !strings.Contains(arch, "Incomplete scan") || !strings.Contains(arch, "Outside the token") {
+	if !strings.Contains(arch, "Incomplete scan") || !strings.Contains(arch, "out of scope") {
 		t.Error("the document does not say both")
 	}
 }

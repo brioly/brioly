@@ -373,5 +373,6 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 		"- Inside a cluster: NetworkPolicies, RBAC, Secrets, what a pod is allowed to do.\n" +
 		"- The applications themselves: authentication, authorization, vulnerabilities in code or dependencies.\n" +
 		"- Other clouds, other accounts and other regions than the ones scanned.\n")
+	writeOutOfScope(&b, g.snap)
 	return b.String(), review
 }
