@@ -250,7 +250,7 @@ func collectAll(ctx context.Context, opts Options, logf func(string, ...any)) (*
 			return nil, err
 		}
 		logf("scanning Cloudflare")
-		r := cloudflare.Collect(ctx, client, cloudflare.Options{})
+		r := cloudflare.Collect(ctx, client, cloudflare.Options{Previous: opts.Previous})
 		// A token without a permission does not stop the scan: say what
 		// was left unread, so that it is not only in the documents.
 		for _, cov := range r.Coverage {

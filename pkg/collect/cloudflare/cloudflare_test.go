@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -826,6 +825,7 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	byID(t, s, "cloudflare:dns/"+accountID+"/example.org/A/www.example.org") // the zone it was given is read
 	arch := documents(t, s)[render.ArchitectureFile]
 	end := "\n\n## Out of scope\n\n- Zones the token was not given: `example.com`\n" +
+		"- Worker routes in those zones, so the routes of Workers are shown as not read\n" +
 		"- Workers that serve only those zones: `edge-router`\n" +
 		"- Pages projects that serve only those zones: `shop`\n" +
 		"- Tunnels that serve only those zones: `office`\n"
@@ -856,26 +856,6 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 		t.Errorf("a second scan with the same token reports changes: %+v", ev)
 	}
 
-	// The token read the zone before and was narrowed since: what is in
-	// the zone is kept as not read. The zone itself and what serves only
-	// it are no longer collected, which shows as a removal each.
-	prev := finalized(t, collectFrom(t, &fake{}))
-	gone := []string{office, "cloudflare:zone/" + accountID + "/example.com", "cloudflare:worker/" + accountID + "/edge-router", "cloudflare:pages/" + accountID + "/shop"}
-	for _, e := range diff.Compare(prev, s).Events {
-		if e.Type == diff.FactRemoved && !slices.Contains(gone, e.Subject) {
-			t.Errorf("%s is reported as deleted", e.Subject)
-		}
-	}
-	s.CarryForward(prev)
-	if err := s.Finalize(); err != nil {
-		t.Fatal(err)
-	}
-	if f := byID(t, s, "cloudflare:dns/"+accountID+"/example.com/CNAME/api.example.com"); f.Stale != facts.StaleNotRead {
-		t.Errorf("the record read before is %q, want kept and marked not read", f.Stale)
-	}
-	if len(s.Facts) != len(prev.Facts)-len(gone) {
-		t.Errorf("%d facts after carrying forward, %d before", len(s.Facts), len(prev.Facts))
-	}
 }
 
 // Refusals that are failures stay failures: a token that reads no zone at
@@ -916,5 +896,128 @@ func TestAFailureIsSaidBeforeWhatWasNotGiven(t *testing.T) {
 	arch := documents(t, s)[render.ArchitectureFile]
 	if !strings.Contains(arch, "## Not read") || !strings.Contains(arch, "## Out of scope") {
 		t.Error("the document does not say both")
+	}
+}
+
+// step is one scan after another: it collects with the scan before as
+// memory, reports the changes a user would see, and carries forward what
+// was not read.
+func step(t *testing.T, prev *facts.Snapshot, f *fake) (*facts.Snapshot, []diff.Event) {
+	t.Helper()
+	client, err := cloudflare.NewClient(f.server(t).URL, testToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cur := finalized(t, cloudflare.Collect(context.Background(), client, cloudflare.Options{Now: now, Previous: prev}))
+	if prev == nil {
+		return cur, nil
+	}
+	events := diff.Compare(prev, cur).Events
+	cur.CarryForward(prev)
+	if err := cur.Finalize(); err != nil {
+		t.Fatal(err)
+	}
+	return cur, events
+}
+
+func comesOrGoes(events []diff.Event) []string {
+	var out []string
+	for _, e := range events {
+		if e.Type == diff.FactAdded || e.Type == diff.FactRemoved {
+			out = append(out, e.Type+" "+e.Subject)
+		}
+	}
+	return out
+}
+
+// What is out of scope does not change with a read that fails once: a
+// scan in which something fails in passing, and the scan after it, report
+// nothing as added or removed, and what was left out stays left out.
+func TestScopeDoesNotChangeWithAPassingFailure(t *testing.T) {
+	com := "/zones/" + zoneCom
+	narrowed := func() *fake { return &fake{deny: []string{com + "/"}} }
+	out := []string{"cloudflare:zone/" + accountID + "/example.com", "cloudflare:worker/" + accountID + "/edge-router", "cloudflare:pages/" + accountID + "/shop", office}
+	for name, bad := range map[string]*fake{
+		"a read of the zone outside fails":     {deny: []string{com + "/settings", com + "/load_balancers", com + "/workers/routes"}, fail: []string{com + "/dns_records"}},
+		"every read of the zone outside fails": {fail: []string{com + "/"}},
+		"the only zone given fails":            {deny: []string{com + "/"}, fail: []string{"/zones/" + zoneOrg + "/"}},
+		"the routes of the zone given fail":    {deny: []string{com + "/"}, fail: []string{"/zones/" + zoneOrg + "/workers/routes"}},
+	} {
+		first, _ := step(t, nil, narrowed())
+		same, events := step(t, first, narrowed())
+		if len(events) != 0 {
+			t.Fatalf("a second scan with the same token reports %+v", events)
+		}
+		during, events := step(t, same, bad)
+		if got := comesOrGoes(events); len(got) != 0 {
+			t.Errorf("%s: reported during the failure: %v", name, got)
+		}
+		for _, id := range out {
+			if _, ok := during.FactByID(id); ok {
+				t.Errorf("%s: %s is collected during the failure", name, id)
+			}
+		}
+		after, events := step(t, during, narrowed())
+		if got := comesOrGoes(events); len(got) != 0 {
+			t.Errorf("%s: reported after the failure: %v", name, got)
+		}
+		for _, id := range out {
+			if _, ok := after.FactByID(id); ok {
+				t.Errorf("%s: %s is collected after the failure", name, id)
+			}
+		}
+	}
+}
+
+// A zone that was read and is then refused everything is not taken for
+// one out of scope: the refusals are a failure, the zone and what serves
+// it stay, and what was read is kept as not read. Scans after it say the
+// same.
+func TestAZoneThatWasReadIsNotOutOfScope(t *testing.T) {
+	prev, _ := step(t, nil, &fake{})
+	for i := 0; i < 3; i++ {
+		cur, events := step(t, prev, &fake{deny: []string{"/zones/" + zoneCom + "/"}})
+		if got := comesOrGoes(events); len(got) != 0 {
+			t.Errorf("scan %d: %v", i+1, got)
+		}
+		if given, failed := notGiven(cur); len(given) != 0 || len(failed) == 0 {
+			t.Errorf("scan %d: %d entries marked as not given, %d as failures", i+1, len(given), len(failed))
+		}
+		for _, id := range []string{"cloudflare:zone/" + accountID + "/example.com", "cloudflare:worker/" + accountID + "/edge-router", office} {
+			byID(t, cur, id)
+		}
+		if f := byID(t, cur, "cloudflare:dns/"+accountID+"/example.com/CNAME/api.example.com"); f.Stale != facts.StaleNotRead {
+			t.Errorf("scan %d: the record read before is %q", i+1, f.Stale)
+		}
+		if len(cur.Facts) != len(prev.Facts) {
+			t.Errorf("scan %d: %d facts, %d before", i+1, len(cur.Facts), len(prev.Facts))
+		}
+		arch := documents(t, cur)[render.ArchitectureFile]
+		if !strings.Contains(arch, "## Not read") || strings.Contains(arch, "## Out of scope") {
+			t.Errorf("scan %d: the document does not report a failure", i+1)
+		}
+		prev = cur
+	}
+}
+
+// Scope is decided for each account: an account all of whose zones refuse
+// the token is missing permissions, whatever the token reads elsewhere.
+func TestAnAccountRefusedInEveryZoneIsAFailure(t *testing.T) {
+	s, _ := step(t, nil, &fake{secondAccount: true, deny: []string{"/zones/" + zoneDup + "/"}})
+	if given, failed := notGiven(s); len(given) != 0 || len(failed) == 0 {
+		t.Errorf("%d entries marked as not given, %d as failures", len(given), len(failed))
+	}
+	byID(t, s, "cloudflare:zone/"+account2+"/example.com")
+}
+
+// A name that is kept of what was left out is printed as text.
+func TestTheNameOfWhatWasLeftOutIsEscaped(t *testing.T) {
+	s, _ := step(t, nil, &fake{deny: []string{"/zones/" + zoneCom + "/"}, change: func(data map[string]any) {
+		tunnels := data["/accounts/"+accountID+"/cfd_tunnel"].([]any)
+		tunnels[0].(map[string]any)["name"] = "x | <img src=x> [a](http://evil.example) **b**"
+	}})
+	arch := documents(t, s)[render.ArchitectureFile]
+	if !strings.Contains(arch, "Tunnels that serve only those zones") || !strings.Contains(arch, `x \| \<img src=x> \[a\](http`) || strings.Contains(arch, " <img") || strings.Contains(arch, " **b**") {
+		t.Errorf("markup reaches the document:\n%s", arch[max(0, len(arch)-500):])
 	}
 }

@@ -90,6 +90,11 @@ const (
 // Options configures a scan.
 type Options struct {
 	Now time.Time
+	// Previous is the snapshot of the scan before, when there is one. It
+	// is only asked what was out of scope then and which zones had
+	// something read in them (remembered): what is out of scope must not
+	// change with a read that fails once.
+	Previous *facts.Snapshot
 }
 
 // targetTypes are the record types whose content is kept: where a name
@@ -427,7 +432,10 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 		settingsErr, recsErr, lbsErr, err error
 	}
 	reads := make([]zoneRead, len(zones))
-	someRead := false
+	// Whether a zone that refuses everything is one the token was not
+	// given depends on whether the token reads another zone of the same
+	// account: a token refused in every zone lacks permissions.
+	someRead := map[string]bool{}
 	for i, z := range zones {
 		zonePath := "/zones/" + url.PathEscape(z.ID)
 		r := &reads[i]
@@ -435,16 +443,27 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 		r.recs, r.recsErr = list[dnsRecord](ctx, api, "/zones/{zone}/dns_records", zonePath+"/dns_records", 1000)
 		r.lbs, r.lbsErr = list[loadBalancer](ctx, api, "/zones/{zone}/load_balancers", zonePath+"/load_balancers", 0)
 		r.routes, r.err = all[route](ctx, api, "/zones/{zone}/workers/routes", zonePath+"/workers/routes")
-		someRead = someRead || r.settingsErr == nil || r.recsErr == nil || r.lbsErr == nil
+		if r.settingsErr == nil || r.recsErr == nil || r.lbsErr == nil {
+			someRead[z.Account.ID] = true
+		}
 	}
+	before := remembered(opts.Previous)
 	for i, z := range zones {
 		r := reads[i]
-		if someRead && refusedZone(r.settingsErr, r.recsErr, r.lbsErr) {
+		id := ZoneID(z.Account.ID, z.Name)
+		nothing := r.settingsErr != nil && r.recsErr != nil && r.lbsErr != nil
+		// Out of scope is decided with the scan before, so that it does
+		// not change with one read that fails:
+		//   - a zone that was out of scope stays so until something of it
+		//     is read, however its reads fail in this scan;
+		//   - a zone becomes out of scope when everything in it is
+		//     refused (refusedZone) by a token that reads another zone of
+		//     the account, unless an earlier scan read something in it:
+		//     then the refusals are a failure, reported as one, and what
+		//     was read is kept.
+		outside := nothing && (before.outside[id] || someRead[z.Account.ID] && refusedZone(r.settingsErr, r.recsErr, r.lbsErr) && !before.read[id])
+		if outside {
 			s.notGiven[z.Account.ID] = append(s.notGiven[z.Account.ID], lower(z.Name))
-		} else {
-			s.given[z.Account.ID] = append(s.given[z.Account.ID], lower(z.Name))
-		}
-		if someRead && refusedZone(r.settingsErr, r.recsErr, r.lbsErr) {
 			mark := func(err error) error {
 				if err == nil {
 					return nil
@@ -454,26 +473,12 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 			// The routes too, however their read failed: a zone that is
 			// not read is not looked into for routes.
 			r.settingsErr, r.recsErr, r.lbsErr, r.err = mark(r.settingsErr), mark(r.recsErr), mark(r.lbsErr), mark(r.err)
+		} else {
+			s.given[z.Account.ID] = append(s.given[z.Account.ID], lower(z.Name))
 		}
-		// A zone has a fact when something of it was read. One the token
-		// was not given has none: it is named as out of scope, from the
-		// entries of what is in it. One of which nothing could be read
-		// for another reason has none in this scan either, and the zones
-		// are then not all known: what an earlier scan saw of it is kept.
-		// Otherwise a zone outside the token would come and go with every
-		// read of it that fails in another way than a refusal.
-		outside := someRead && refusedZone(reads[i].settingsErr, reads[i].recsErr, reads[i].lbsErr)
-		nothing := someRead && r.settingsErr != nil && r.recsErr != nil && r.lbsErr != nil
-		if nothing && !outside {
-			err := r.settingsErr
-			for _, e := range []error{r.recsErr, r.lbsErr} {
-				if stable(err) && !stable(e) {
-					err = e
-				}
-			}
-			s.at("", "cloudflare.zone").fail(err, "nothing of a listed zone could be read")
-		}
-		s.zone(z, r.settings, r.settingsErr, !nothing)
+		// A zone out of scope has no fact: it is named from the entries
+		// of what is in it.
+		s.zone(z, r.settings, r.settingsErr, !outside)
 		s.records(z, r.recs, r.recsErr)
 		s.loadBalancers(z, r.lbs, r.lbsErr)
 		rs, err := r.routes, r.err
@@ -782,11 +787,18 @@ func (s *scan) workers(accountID string, routes map[string][]string, routesErr e
 	// host names are its custom domains and the routes that were read,
 	// which are those of the zones the token was given; when a read of
 	// either failed, they are not all known and no Worker is left out.
-	if domainsRead && (routesErr == nil || notGiven(routesErr)) {
+	// A Worker that was left out stays so while a read of routes fails in
+	// passing, as long as its custom domains still say the same.
+	before := remembered(s.opts.Previous)
+	if domainsRead {
+		known := routesErr == nil || notGiven(routesErr)
 		for _, sc := range scripts {
 			hosts := append([]string{}, domains[sc.ID]...)
 			for _, pattern := range routes[accountID+"/"+sc.ID] {
 				hosts = append(hosts, routeHost(pattern))
+			}
+			if !known && !before.outside[kind+"\x00"+accountID+"\x00"+sc.ID] {
+				continue
 			}
 			if _, ok := ids[sc.ID]; ok && s.servesOnlyWhatWasNotGiven(accountID, hosts) {
 				delete(ids, sc.ID)
@@ -957,6 +969,54 @@ func (s *scan) tunnels(accountID string) {
 	}
 }
 
+// memory is what the scan before says about scope.
+type memory struct {
+	// outside holds the fact IDs of the zones that were out of scope, and
+	// "kind\x00account\x00name" of what was left out for serving only
+	// such zones.
+	outside map[string]bool
+	// read holds the fact IDs of the zones something was read in: their
+	// settings, a DNS record or a load balancer. The zone's own fact does
+	// not count, it comes from the list of zones.
+	read map[string]bool
+}
+
+func remembered(prev *facts.Snapshot) memory {
+	m := memory{outside: map[string]bool{}, read: map[string]bool{}}
+	if prev == nil {
+		return m
+	}
+	for _, c := range prev.Coverage {
+		if c.Connector != Connector {
+			continue
+		}
+		for _, name := range c.Outside {
+			m.outside[c.Kind+"\x00"+c.Region+"\x00"+name] = true
+		}
+		if account, name, ok := strings.Cut(c.Region, "/"); ok && c.Detail == facts.DetailNotGiven && c.Status != facts.CoverageComplete {
+			m.outside[ZoneID(account, name)] = true
+		}
+	}
+	for _, f := range prev.Facts {
+		if f.Source.Connector != Connector {
+			continue
+		}
+		switch f.Kind {
+		case "cloudflare.zone":
+			for _, k := range []string{"ssl_mode", "always_use_https", "min_tls_version"} {
+				if _, ok := f.Attributes[k]; ok {
+					m.read[f.ID] = true
+				}
+			}
+		case "cloudflare.dns_record", "cloudflare.load_balancer":
+			if account, name, ok := strings.Cut(f.Source.Region, "/"); ok {
+				m.read[ZoneID(account, name)] = true
+			}
+		}
+	}
+	return m
+}
+
 // routeHost returns the host name of a Worker route's pattern, such as
 // "*.example.com/img/*" or "https://example.com/*", without a wildcard
 // label: enough to say which zone it is in.
@@ -965,6 +1025,7 @@ func routeHost(pattern string) string {
 		pattern = rest
 	}
 	host, _, _ := strings.Cut(pattern, "/")
+	host, _, _ = strings.Cut(host, " ") // "host (some paths)", as routePattern leaves it
 	return strings.TrimPrefix(strings.TrimPrefix(lower(host), "*"), ".")
 }
 

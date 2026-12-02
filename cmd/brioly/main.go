@@ -144,14 +144,14 @@ func generate(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 
 	incomplete := 0
 	for _, c := range snap.Coverage {
-		if c.Status != facts.CoverageComplete {
+		if c.Status != facts.CoverageComplete && c.Detail != facts.DetailNotGiven {
 			incomplete++
 		}
 	}
 	fmt.Fprintf(stdout, "Collected %d facts and %d relationships, grouped into %d component(s), in %s.\n", len(snap.Facts), len(snap.Edges),
 		len(snap.Components), snap.FinishedAt.Sub(snap.StartedAt).Round(time.Millisecond))
 	if incomplete > 0 {
-		fmt.Fprintf(stdout, "%d part(s) of the scan were incomplete; see the top of architecture.md.\n", incomplete)
+		fmt.Fprintf(stdout, "%d part(s) of the scan were incomplete; see \"Not read\" at the end of architecture.md.\n", incomplete)
 	}
 	written := []string{render.ArchitectureFile, render.TechStackFile, render.LifecycleFile, render.ExposureFile, render.DiagramFile, render.FactsFile}
 	fmt.Fprintf(stdout, "Wrote %s to %s\n", strings.Join(written, ", "), cfg.Output)
