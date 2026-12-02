@@ -2,6 +2,7 @@ package aws
 
 import (
 	"encoding/base64"
+	"net/url"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -130,6 +131,9 @@ func (s *scan) collectEKS() {
 			f.Attributes["authentication_mode"] = string(c.AccessConfig.AuthenticationMode)
 		}
 		f.Attributes["platform_version"] = aws.ToString(c.PlatformVersion)
+		if u, e := url.Parse(aws.ToString(c.Endpoint)); e == nil && u.Hostname() != "" {
+			f.Attributes["endpoint_host"] = strings.ToLower(u.Hostname())
+		}
 		if ca := c.CertificateAuthority; ca != nil && aws.ToString(c.Endpoint) != "" {
 			if pem, e := base64.StdEncoding.DecodeString(aws.ToString(ca.Data)); e == nil {
 				s.res.Clusters = append(s.res.Clusters, collect.KubeCluster{

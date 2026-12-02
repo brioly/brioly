@@ -336,21 +336,29 @@ func declaredOnly(g *graph) []facts.Fact {
 
 func writeClusterWorkloads(b *strings.Builder, g *graph, clusters []facts.Fact) {
 	for _, c := range clusters {
+		// An EKS cluster whose API server was read in a scan of its own
+		// has its workloads on that scan's cluster fact, under the name
+		// it was read by.
+		apis := append([]facts.Fact{c}, g.apisOf(c.ID)...)
 		var ws []facts.Fact
-		for _, w := range g.sources(c.ID, facts.EdgeRunsOn) {
-			if w.Kind == "k8s.workload" && live(w) {
-				ws = append(ws, w)
+		read := false
+		tried := false
+		for _, api := range apis {
+			for _, w := range g.sources(api.ID, facts.EdgeRunsOn) {
+				if w.Kind == "k8s.workload" && live(w) {
+					ws = append(ws, w)
+				}
+			}
+			read = read || clusterRead(g, api)
+			for _, cov := range g.snap.Coverage {
+				tried = tried || cov.Connector == liveConnector && cov.Kind == "k8s.workload" && cov.Scope == api.Name && cov.Status != facts.CoverageComplete
 			}
 		}
 		if len(ws) == 0 {
-			tried := false
-			for _, cov := range g.snap.Coverage {
-				tried = tried || cov.Connector == liveConnector && cov.Kind == "k8s.workload" && cov.Scope == c.Name && cov.Status != facts.CoverageComplete
-			}
 			switch {
 			case tried:
 				fmt.Fprintf(b, "The Kubernetes API of **%s** could not be read in this scan (see \"Not read\" at the end): what runs in it is known only from manifests in the scanned repositories.\n\n", displayName(c))
-			case clusterRead(g, c):
+			case read:
 				fmt.Fprintf(b, "No workloads run in **%s** outside the system namespaces.\n\n", displayName(c))
 			default:
 				fmt.Fprintf(b, "The Kubernetes API of **%s** was not read: what runs in it is known only from manifests in the scanned repositories. Set `sources.k8s` in brioly.yaml to read it.\n\n", displayName(c))
@@ -397,7 +405,13 @@ func clusterRead(g *graph, c facts.Fact) bool {
 
 func writeCompute(b *strings.Builder, g *graph) {
 	services, fns := g.kind("aws.ecs.service"), g.kind("aws.lambda.function")
-	instances, clusters, kclusters := g.kind("aws.ec2.instance"), g.kind("aws.eks.cluster"), g.kind("k8s.cluster")
+	instances, clusters := g.kind("aws.ec2.instance"), g.kind("aws.eks.cluster")
+	var kclusters []facts.Fact
+	for _, c := range g.kind("k8s.cluster") {
+		if _, ok := g.eksOf(c.ID); !ok {
+			kclusters = append(kclusters, c) // an EKS cluster's API is listed with that cluster
+		}
+	}
 	var asgs []facts.Fact
 	for _, a := range g.kind("aws.autoscaling.group") {
 		if _, ok := g.clusterOf(a.ID); !ok {

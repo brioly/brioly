@@ -140,6 +140,29 @@ func (g *graph) servicesBehind(lbID string) []facts.Fact {
 	return out
 }
 
+// eksOf returns the EKS cluster that a cluster read through its API server
+// is: the two have the same API endpoint (components' rule:api-server).
+func (g *graph) eksOf(clusterID string) (facts.Fact, bool) {
+	for _, c := range g.targets(clusterID, facts.EdgeRunsOn) {
+		if c.Kind == "aws.eks.cluster" && g.byID[clusterID].Kind == "k8s.cluster" {
+			return c, true
+		}
+	}
+	return facts.Fact{}, false
+}
+
+// apisOf returns the clusters read through their API server that are this
+// EKS cluster.
+func (g *graph) apisOf(eksID string) []facts.Fact {
+	var out []facts.Fact
+	for _, c := range g.sources(eksID, facts.EdgeRunsOn) {
+		if c.Kind == "k8s.cluster" {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // clusterOf returns the EKS cluster an Auto Scaling group provides nodes
 // for, through its node group.
 func (g *graph) clusterOf(asgID string) (facts.Fact, bool) {

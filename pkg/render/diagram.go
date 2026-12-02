@@ -214,6 +214,9 @@ func diagramOf(g *graph) *SystemDiagram {
 				continue // nodes are drawn as their EKS cluster
 			}
 		}
+		if _, ok := g.eksOf(f.ID); ok {
+			continue // drawn as the EKS cluster it is
+		}
 		if flowKinds[f.Kind] && !g.inFlow(f.ID) {
 			continue
 		}
@@ -253,6 +256,9 @@ func diagramOf(g *graph) *SystemDiagram {
 			continue
 		}
 		for _, c := range g.targets(n.ID, facts.EdgeRunsOn) {
+			if eks, ok := g.eksOf(c.ID); ok {
+				c = eks
+			}
 			if (c.Kind == "aws.eks.cluster" || c.Kind == "k8s.cluster") && inCluster[n.ID] == "" {
 				inCluster[n.ID] = c.ID
 				hosted[c.ID] = append(hosted[c.ID], n)

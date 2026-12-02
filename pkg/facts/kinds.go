@@ -8,7 +8,7 @@ import (
 // RegistryVersion changes whenever the classification or a normalization
 // rule below changes. It is part of a snapshot's baseline key: snapshots
 // with different keys are not diffed against each other.
-const RegistryVersion = 11
+const RegistryVersion = 12
 
 // Kind declares, for one fact kind, which attributes exist and what a change
 // to each of them means. See docs/design/fact-schema-v1.md.
@@ -55,9 +55,11 @@ var Kinds = map[string]Kind{
 		// public_access_cidrs is structural: opening the API endpoint to
 		// the internet is a change worth an event.
 		Structural: []string{"version", "endpoint_public_access", "endpoint_private_access", "public_access_cidrs", "subnet_ids", "security_group_ids", "authentication_mode"},
-		Detail:     []string{"platform_version"},
-		Volatile:   []string{"status"},
-		Anchor:     true,
+		// endpoint_host is the host name of the cluster's API endpoint: a
+		// Kubernetes API read at that address is this cluster's.
+		Detail:   []string{"platform_version", "endpoint_host"},
+		Volatile: []string{"status"},
+		Anchor:   true,
 	},
 	"aws.eks.nodegroup": {
 		Structural: []string{"cluster", "capacity_type", "ami_type", "instance_types", "subnet_ids"},
