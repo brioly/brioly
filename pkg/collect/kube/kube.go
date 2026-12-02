@@ -179,6 +179,7 @@ func Collect(ctx context.Context, api API, cluster collect.KubeCluster, opts Opt
 		s.skip[ns] = true
 	}
 	s.collectCluster()
+	s.collectNodes()
 	s.collectWorkloads()
 	s.collectServices()
 	s.collectIngresses()
@@ -189,7 +190,7 @@ func Collect(ctx context.Context, api API, cluster collect.KubeCluster, opts Opt
 // Unreachable records that a cluster could not be opened at all.
 func Unreachable(cluster collect.KubeCluster, err error) collect.Result {
 	s := &scan{src: facts.Source{Connector: Connector, Scope: cluster.Name, Region: cluster.Region}}
-	kinds := []string{"k8s.workload", "k8s.service", "k8s.ingress"}
+	kinds := []string{"k8s.nodes", "k8s.workload", "k8s.service", "k8s.ingress"}
 	if cluster.FactID == "" {
 		kinds = append([]string{"k8s.cluster"}, kinds...)
 	}
@@ -228,6 +229,74 @@ func (s *scan) collectCluster() {
 	}
 	s.res.Facts = append(s.res.Facts, f)
 	s.cover("k8s.cluster", err, false)
+}
+
+// node is what is decoded of a node. Its addresses, host name, images,
+// annotations, taints and conditions are not.
+type node struct {
+	Metadata struct {
+		Labels map[string]string `json:"labels"`
+	} `json:"metadata"`
+	Spec struct {
+		ProviderID string `json:"providerID"`
+	} `json:"spec"`
+	Status struct {
+		NodeInfo struct {
+			KubeletVersion string `json:"kubeletVersion"`
+			Architecture   string `json:"architecture"`
+		} `json:"nodeInfo"`
+	} `json:"status"`
+}
+
+// maxNodeInstances bounds the instance IDs kept of a cluster's nodes.
+const maxNodeInstances = 500
+
+// collectNodes makes one fact for the cluster's nodes: what they are made
+// of (instance types, zones, kubelet versions, architectures) and, apart
+// from that, which machines they are in this scan. No fact is made per
+// node, and of a node's labels only the instance type and zone are kept.
+func (s *scan) collectNodes() {
+	const kind = "k8s.nodes"
+	items, err := list[node](s.ctx, s.api, "/api/v1/nodes")
+	s.cover(kind, err, false)
+	if err != nil || len(items) == 0 || s.cluster.FactID == "" {
+		return
+	}
+	ref := facts.SourceRef{Type: facts.RefKubernetes, Value: s.cluster.Name + "/nodes"}
+	f := facts.NewObserved("k8s:"+s.cluster.FactID+":nodes", kind, s.cluster.Name, s.src, ref, s.opts.Now)
+	var types, zones, kubelets, archs, instances []string
+	for _, n := range items {
+		types = append(types, n.Metadata.Labels["node.kubernetes.io/instance-type"])
+		zones = append(zones, n.Metadata.Labels["topology.kubernetes.io/zone"])
+		kubelets = append(kubelets, n.Status.NodeInfo.KubeletVersion)
+		archs = append(archs, n.Status.NodeInfo.Architecture)
+		// "aws:///ap-northeast-2a/i-0123456789abcdef0": the EC2 instance.
+		if id := n.Spec.ProviderID[strings.LastIndex(n.Spec.ProviderID, "/")+1:]; strings.HasPrefix(n.Spec.ProviderID, "aws://") && strings.HasPrefix(id, "i-") {
+			instances = append(instances, id)
+		}
+	}
+	set := func(key string, values []string) {
+		var out []string
+		for _, v := range facts.SortedStrings(values) {
+			if v != "" {
+				out = append(out, v)
+			}
+		}
+		if len(out) > 0 {
+			f.Attributes[key] = out
+		}
+	}
+	set("instance_types", types)
+	set("zones", zones)
+	set("kubelet_versions", kubelets)
+	set("architectures", archs)
+	instances = facts.SortedStrings(instances)
+	if len(instances) > maxNodeInstances {
+		instances = instances[:maxNodeInstances]
+	}
+	f.Volatile = map[string]any{"count": len(items), "instance_ids": instances}
+	s.res.Facts = append(s.res.Facts, f)
+	s.res.AddEdge(facts.EdgeContains, s.cluster.FactID, f.ID, nil)
 }
 
 func (s *scan) id(ns, kind, name string) string {

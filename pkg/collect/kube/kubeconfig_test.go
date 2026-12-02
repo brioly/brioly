@@ -166,7 +166,7 @@ func TestClusterFromKubeconfigGetsItsOwnFact(t *testing.T) {
 	for _, cov := range res.Coverage {
 		covered[cov.Kind] = cov.Status
 	}
-	if covered["k8s.cluster"] != facts.CoverageComplete || len(covered) != 4 {
+	if covered["k8s.cluster"] != facts.CoverageComplete || len(covered) != 5 {
 		t.Errorf("coverage = %v", covered)
 	}
 	// With a cluster fact from another collector, none is made.
@@ -176,7 +176,7 @@ func TestClusterFromKubeconfigGetsItsOwnFact(t *testing.T) {
 			t.Error("a second cluster fact was made for a cluster the cloud scan describes")
 		}
 	}
-	if un := Unreachable(target, ErrDenied); len(un.Coverage) != 4 {
+	if un := Unreachable(target, ErrDenied); len(un.Coverage) != 5 {
 		t.Errorf("unreachable kubeconfig cluster coverage = %+v", un.Coverage)
 	}
 }

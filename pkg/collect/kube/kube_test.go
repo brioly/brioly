@@ -79,6 +79,15 @@ var cluster = map[string]string{
 	             {"name":"FROM_SECRET","valueFrom":{"secretKeyRef":{"name":"s","key":"k"}}}]}]}}}},
 	  {"metadata":{"name":"coredns","namespace":"kube-system"},
 	   "spec":{"template":{"metadata":{"labels":{"k8s-app":"kube-dns"}},"spec":{"containers":[{"image":"coredns:1"}]}}}}]`,
+	"/api/v1/nodes": `[
+	  {"metadata":{"name":"ip-10-0-1-11.r.compute.internal","labels":{"node.kubernetes.io/instance-type":"m5.large","topology.kubernetes.io/zone":"r-a","team":"PLANTED-LABEL"},
+	     "annotations":{"note":"PLANTED-ANNOTATION"}},
+	   "spec":{"providerID":"aws:///r-a/i-0aaa","taints":[{"key":"PLANTED-TAINT"}]},
+	   "status":{"addresses":[{"type":"InternalIP","address":"10.0.1.11"}],"images":[{"names":["PLANTED-IMAGE"]}],
+	     "nodeInfo":{"kubeletVersion":"v1.30.1","architecture":"amd64","machineID":"PLANTED-MACHINE"}}},
+	  {"metadata":{"name":"ip-10-0-2-12.r.compute.internal","labels":{"node.kubernetes.io/instance-type":"m5.large","topology.kubernetes.io/zone":"r-b"}},
+	   "spec":{"providerID":"aws:///r-b/i-0bbb"},
+	   "status":{"addresses":[{"type":"InternalIP","address":"10.0.2.12"}],"nodeInfo":{"kubeletVersion":"v1.30.1","architecture":"amd64"}}}]`,
 	"/apis/apps/v1/statefulsets": `[
 	  {"metadata":{"name":"redis","namespace":"default"},
 	   "spec":{"replicas":1,"template":{"metadata":{"labels":{"app":"redis"}},"spec":{"containers":[{"image":"redis:7","ports":[{"containerPort":6379}]}]}}}}]`,
@@ -130,6 +139,9 @@ func TestCollectWorkloadsServicesAndIngresses(t *testing.T) {
 
 	byName := map[string]facts.Fact{}
 	for _, f := range res.Facts {
+		if f.Kind == "k8s.nodes" {
+			continue // has no namespace; see TestNodes
+		}
 		byName[f.Kind+" "+f.Attributes["namespace"].(string)+"/"+f.Name] = f
 		if extra := facts.Undeclared(f); len(extra) > 0 {
 			t.Errorf("%s sets values its kind does not declare: %v", f.Kind, extra)
@@ -200,13 +212,13 @@ func TestCollectWorkloadsServicesAndIngresses(t *testing.T) {
 	if edges["default/deployment/web depends_on default/service/web"] {
 		t.Error("a workload does not depend on the Service that selects it")
 	}
-	if n := len(res.Edges); n != 16 {
+	if n := len(res.Edges); n != 17 { // 16 and the cluster containing its nodes
 		var all []string
 		for e := range edges {
 			all = append(all, e)
 		}
 		sort.Strings(all)
-		t.Errorf("%d edges, want 16:\n%s", n, strings.Join(all, "\n"))
+		t.Errorf("%d edges, want 17:\n%s", n, strings.Join(all, "\n"))
 	}
 }
 
@@ -265,7 +277,7 @@ func TestCollectIsStable(t *testing.T) {
 func TestDeniedClusterIsCoverageNotAbsence(t *testing.T) {
 	srv, _ := apiServer(t, cluster, http.StatusForbidden)
 	res := Collect(context.Background(), client(t, srv), target(), opts())
-	if len(res.Facts) != 0 || len(res.Coverage) != 3 {
+	if len(res.Facts) != 0 || len(res.Coverage) != 4 {
 		t.Fatalf("facts = %d coverage = %d", len(res.Facts), len(res.Coverage))
 	}
 	for _, c := range res.Coverage {
@@ -288,7 +300,7 @@ func TestDeniedClusterIsCoverageNotAbsence(t *testing.T) {
 			t.Errorf("workload coverage = %s, want partial", c.Status)
 		}
 	}
-	if un := Unreachable(target(), ErrDenied); len(un.Coverage) != 3 || un.Coverage[0].Status != facts.CoverageDenied {
+	if un := Unreachable(target(), ErrDenied); len(un.Coverage) != 4 || un.Coverage[0].Status != facts.CoverageDenied {
 		t.Errorf("unreachable = %+v", un.Coverage)
 	}
 }

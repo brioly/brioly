@@ -264,6 +264,30 @@ func linkHosts(s *facts.Snapshot) {
 
 	type link struct{ edgeType, from, to, producer string }
 	var links []link
+	// A Service or Ingress names the address of its load balancer, and the
+	// load balancer with that address was read: it leads to them. One scan
+	// that reads both says so itself; this is for a cluster and its cloud
+	// account scanned apart and put together.
+	loadBalancer := map[string]bool{}
+	for _, f := range s.Facts {
+		loadBalancer[f.ID] = f.Kind == "aws.elbv2.load_balancer"
+	}
+	said := map[string]bool{}
+	for _, e := range s.Edges {
+		if e.Type == facts.EdgeRoutesTo {
+			said[e.From+"\x00"+e.To] = true
+		}
+	}
+	for _, f := range later {
+		for _, h := range stringList(attr(f, "load_balancer_hostnames")) {
+			for _, lb := range endpoints[hostOnly(h)] {
+				if loadBalancer[lb] && !said[lb+"\x00"+f.ID] {
+					said[lb+"\x00"+f.ID] = true
+					links = append(links, link{facts.EdgeRoutesTo, lb, f.ID, ProducerHostMatch})
+				}
+			}
+		}
+	}
 	observed := func(edgeType, from string, to []string) bool {
 		for _, t := range to {
 			if t != from {

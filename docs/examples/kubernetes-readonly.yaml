@@ -1,7 +1,14 @@
 # Read access for brioly inside a Kubernetes cluster.
 #
-# brioly lists workloads, Services and Ingresses, nothing else. It does not
-# read Secrets, ConfigMaps, pods or logs, and this role does not allow it to.
+# brioly lists workloads, Services, Ingresses and nodes, nothing else. It does
+# not read Secrets, ConfigMaps, pods or logs, and this role does not allow it
+# to. Of nodes it keeps what they are made of (instance types, zones, kubelet
+# versions, architectures) and which EC2 instances they are; their addresses,
+# host names, labels and images are not kept.
+#
+# A role applied before nodes were read lacks the last rule: the scan then
+# reports nodes as not read and reads the rest as before. Apply this file
+# again to add it.
 #
 #   kubectl apply -f kubernetes-readonly.yaml
 #
@@ -27,7 +34,7 @@ rules:
     resources: ["cronjobs"]
     verbs: ["list"]
   - apiGroups: [""]
-    resources: ["services"]
+    resources: ["services", "nodes"]
     verbs: ["list"]
   - apiGroups: ["networking.k8s.io"]
     resources: ["ingresses"]
