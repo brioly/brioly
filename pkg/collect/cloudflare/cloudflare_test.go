@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -775,7 +776,8 @@ func TestALocallyConfiguredTunnelThatReportedItsRoutes(t *testing.T) {
 	for _, c := range s.Coverage {
 		outside = append(outside, c.Outside...)
 	}
-	if !reflect.DeepEqual(outside, []string{"legacy", "office"}) {
+	sort.Strings(outside)
+	if !reflect.DeepEqual(outside, []string{"edge-router", "legacy", "office", "shop"}) {
 		t.Errorf("named as left out: %v", outside)
 	}
 }
@@ -824,26 +826,43 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	byID(t, s, "cloudflare:dns/"+accountID+"/example.org/A/www.example.org") // the zone it was given is read
 	arch := documents(t, s)[render.ArchitectureFile]
 	end := "\n\n## Out of scope\n\n- Zones the token was not given: `example.com`\n" +
+		"- Workers that serve only those zones: `edge-router`\n" +
+		"- Pages projects that serve only those zones: `shop`\n" +
 		"- Tunnels that serve only those zones: `office`\n"
-	if strings.Contains(arch, "## Not read") || strings.Contains(arch, "| example.com") || strings.Count(arch, "`example.com`") != 1 || !strings.HasSuffix(arch, end) || strings.Contains(arch, accountID) || strings.Contains(arch, "grafana.example.com") {
+	if strings.Contains(arch, "## Not read") || strings.Count(arch, "example.com") != 1 || !strings.HasSuffix(arch, end) || strings.Contains(arch, accountID) || strings.Contains(arch, "grafana.example.com") {
 		t.Errorf("the document does not end with it, apart from failures:\n%s", arch[max(0, len(arch)-700):])
 	}
 	if _, ok := s.FactByID(office); ok {
 		t.Error("a tunnel that serves only the zone the token was not given is kept")
 	}
-	if _, ok := s.FactByID("cloudflare:tunnel/" + accountID + "/" + localID); !ok {
-		t.Error("a tunnel whose host names are not known is left out")
+	for _, id := range []string{"cloudflare:worker/" + accountID + "/edge-router", "cloudflare:pages/" + accountID + "/shop"} {
+		if _, ok := s.FactByID(id); ok {
+			t.Errorf("%s serves only the zone the token was not given and is kept", id)
+		}
+	}
+	// What has no host name, or one that is in no zone the token was
+	// refused, stays: nothing says it is outside.
+	for _, id := range []string{"cloudflare:tunnel/" + accountID + "/" + localID, "cloudflare:worker/" + accountID + "/images", "cloudflare:pages/" + accountID + "/docs"} {
+		if _, ok := s.FactByID(id); !ok {
+			t.Errorf("%s is left out", id)
+		}
+	}
+	for _, e := range s.Edges {
+		if strings.Contains(e.From+e.To, "/edge-router") {
+			t.Errorf("an edge of a Worker that was left out is kept: %+v", e)
+		}
 	}
 	if ev := diff.Compare(s, finalized(t, collectFrom(t, narrowed()))).Events; len(ev) != 0 {
 		t.Errorf("a second scan with the same token reports changes: %+v", ev)
 	}
 
 	// The token read the zone before and was narrowed since: what is in
-	// the zone is kept as not read. The zone itself and the tunnel are no
-	// longer collected, which shows as a removal each.
+	// the zone is kept as not read. The zone itself and what serves only
+	// it are no longer collected, which shows as a removal each.
 	prev := finalized(t, collectFrom(t, &fake{}))
+	gone := []string{office, "cloudflare:zone/" + accountID + "/example.com", "cloudflare:worker/" + accountID + "/edge-router", "cloudflare:pages/" + accountID + "/shop"}
 	for _, e := range diff.Compare(prev, s).Events {
-		if e.Type == diff.FactRemoved && e.Subject != office && e.Subject != "cloudflare:zone/"+accountID+"/example.com" {
+		if e.Type == diff.FactRemoved && !slices.Contains(gone, e.Subject) {
 			t.Errorf("%s is reported as deleted", e.Subject)
 		}
 	}
@@ -854,7 +873,7 @@ func TestAZoneTheTokenWasNotGiven(t *testing.T) {
 	if f := byID(t, s, "cloudflare:dns/"+accountID+"/example.com/CNAME/api.example.com"); f.Stale != facts.StaleNotRead {
 		t.Errorf("the record read before is %q, want kept and marked not read", f.Stale)
 	}
-	if len(s.Facts) != len(prev.Facts)-2 {
+	if len(s.Facts) != len(prev.Facts)-len(gone) {
 		t.Errorf("%d facts after carrying forward, %d before", len(s.Facts), len(prev.Facts))
 	}
 }

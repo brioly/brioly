@@ -776,6 +776,24 @@ func (s *scan) workers(accountID string, routes map[string][]string, routesErr e
 			ids[sc.ID] = "cloudflare:worker/" + accountID + "/" + sc.ID
 		}
 	}
+	// A Worker belongs to the account, so a token made for some zones is
+	// shown every one. A Worker that answers only on host names in zones
+	// the token was not given is left out and named, as a Tunnel is. Its
+	// host names are its custom domains and the routes that were read,
+	// which are those of the zones the token was given; when a read of
+	// either failed, they are not all known and no Worker is left out.
+	if domainsRead && (routesErr == nil || notGiven(routesErr)) {
+		for _, sc := range scripts {
+			hosts := append([]string{}, domains[sc.ID]...)
+			for _, pattern := range routes[accountID+"/"+sc.ID] {
+				hosts = append(hosts, routeHost(pattern))
+			}
+			if _, ok := ids[sc.ID]; ok && s.servesOnlyWhatWasNotGiven(accountID, hosts) {
+				delete(ids, sc.ID)
+				cov.outside = append(cov.outside, sc.ID)
+			}
+		}
+	}
 	s.at(accountID, coverWorkerConfig).part = true
 	for _, sc := range scripts {
 		id, ok := ids[sc.ID]
@@ -851,6 +869,12 @@ func (s *scan) pages(accountID string) {
 			}
 		}
 		f.Attributes["domains"] = facts.SortedStrings(domains)
+		// As for a Worker and a Tunnel: a project whose custom domains are
+		// all in zones the token was not given is left out and named.
+		if s.servesOnlyWhatWasNotGiven(accountID, domains) {
+			cov.outside = append(cov.outside, p.Name)
+			continue
+		}
 		if p.ProductionBranch != "" {
 			f.Attributes["production_branch"] = p.ProductionBranch
 		}
@@ -933,6 +957,17 @@ func (s *scan) tunnels(accountID string) {
 	}
 }
 
+// routeHost returns the host name of a Worker route's pattern, such as
+// "*.example.com/img/*" or "https://example.com/*", without a wildcard
+// label: enough to say which zone it is in.
+func routeHost(pattern string) string {
+	if _, rest, ok := strings.Cut(pattern, "://"); ok {
+		pattern = rest
+	}
+	host, _, _ := strings.Cut(pattern, "/")
+	return strings.TrimPrefix(strings.TrimPrefix(lower(host), "*"), ".")
+}
+
 // servesOnlyWhatWasNotGiven reports whether there are host names and each
 // is in a zone of the account that the token was not given. A host name
 // in no zone brioly was shown counts as given: nothing says it is outside.
@@ -950,6 +985,7 @@ func (s *scan) servesOnlyWhatWasNotGiven(accountID string, hosts []string) bool 
 		return best
 	}
 	for _, h := range hosts {
+		h = strings.TrimPrefix(strings.TrimPrefix(h, "*"), ".")
 		// The longest zone that holds the name decides, for a zone that
 		// is a subdomain of another.
 		if out := in(h, s.notGiven[accountID]); out == 0 || out < in(h, s.given[accountID]) {

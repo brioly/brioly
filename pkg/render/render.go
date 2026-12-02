@@ -624,13 +624,13 @@ const (
 )
 
 func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
-	var lines, zones, tunnels []string
+	var lines, zones []string
+	// What was left out for serving only zones outside the token, by kind.
+	outside := map[string][]string{}
 	seen := map[string]bool{}
 	for _, c := range s.Coverage {
-		if c.Kind == "cloudflare.tunnel" {
-			for _, name := range c.Outside {
-				tunnels = append(tunnels, code(name))
-			}
+		for _, name := range c.Outside {
+			outside[c.Kind] = append(outside[c.Kind], code(name))
 		}
 		if c.Status == facts.CoverageComplete {
 			continue
@@ -651,7 +651,7 @@ func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 		}
 		lines = append(lines, fmt.Sprintf("- %s in %s: **%s**", code(c.Kind), where, c.Status))
 	}
-	if len(lines)+len(zones)+len(tunnels) == 0 {
+	if len(lines)+len(zones)+len(outside) == 0 {
 		return
 	}
 	if !strings.HasSuffix(b.String(), "\n\n") {
@@ -662,15 +662,19 @@ func writeExceptions(b *strings.Builder, s *facts.Snapshot) {
 		b.WriteString("These parts could not be read. What an earlier scan saw of them is kept and marked \"not read\" or \"partly read in this scan\"; anything new in them is missing:\n\n")
 		b.WriteString(strings.Join(lines, "\n") + "\n\n")
 	}
-	if len(zones)+len(tunnels) > 0 {
+	if len(zones)+len(outside) > 0 {
 		b.WriteString("## " + outOfScopeTitle + "\n\n")
 		if len(zones) > 0 {
 			sort.Strings(zones)
 			fmt.Fprintf(b, "- Zones the token was not given: %s\n", strings.Join(zones, ", "))
 		}
-		if len(tunnels) > 0 {
-			sort.Strings(tunnels)
-			fmt.Fprintf(b, "- Tunnels that serve only those zones: %s\n", strings.Join(tunnels, ", "))
+		for _, k := range []struct{ kind, noun string }{
+			{"cloudflare.worker", "Workers"}, {"cloudflare.pages_project", "Pages projects"}, {"cloudflare.tunnel", "Tunnels"},
+		} {
+			if names := outside[k.kind]; len(names) > 0 {
+				sort.Strings(names)
+				fmt.Fprintf(b, "- %s that serve only those zones: %s\n", k.noun, strings.Join(names, ", "))
+			}
 		}
 	}
 	// A document ends with one newline.
