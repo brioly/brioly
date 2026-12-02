@@ -481,7 +481,16 @@ func TestExposureDoesNotClaimRulesForDeniedKinds(t *testing.T) {
 	denied, plain := snapshotOf(t, res), old
 	a, _ := render.Files(denied, nil)
 	b, _ := render.Files(plain, nil)
-	cut := func(doc []byte) string { s := string(doc); return s[strings.Index(s, "## Findings"):] }
+	// From the findings to the end, without the list of what was not
+	// read, which is the one thing that should differ.
+	cut := func(doc []byte) string {
+		s := string(doc)
+		s = s[strings.Index(s, "## Findings"):]
+		if i := strings.Index(s, "## Exceptions"); i >= 0 {
+			s = strings.TrimRight(s[:i], "\n") + "\n"
+		}
+		return s
+	}
 	if cut(a[render.ExposureFile]) != cut(b[render.ExposureFile]) {
 		t.Errorf("a scan in which the new kinds were refused states rules about them:\n%s", cut(a[render.ExposureFile]))
 	}
