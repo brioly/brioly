@@ -233,10 +233,43 @@ type reading struct {
 func (r *reading) ok() { r.read = true }
 
 func (r *reading) fail(err error, note string) {
-	if r.err == nil || !stable(err) && !r.transient {
+	switch {
+	case r.err == nil:
+		r.err, r.note = err, note
+	case notGiven(err) && !notGiven(r.err):
+		// What failed is said before what the token was not given.
+	case notGiven(r.err) && !notGiven(err), !stable(err) && !r.transient:
 		r.err, r.note = err, note
 	}
 	r.transient = r.transient || !stable(err)
+}
+
+// errNotGiven marks a read that was refused in a zone the token was not
+// given (see refusedZone): a choice of whoever made the token, not a
+// failure. An entry all of whose failures are of this kind says so
+// (facts.DetailNotGiven) and documents list it apart from what failed. The
+// status stays what the refusal makes it: nothing is known of the zone,
+// and what an earlier scan read of it is kept.
+var errNotGiven = errors.New("the token was not given this zone")
+
+func notGiven(err error) bool { return errors.Is(err, errNotGiven) }
+
+// refusedZone reports whether the three reads of a zone's own
+// configuration were each refused with a 403. Cloudflare lists such a zone
+// to a token that was given the zone's account but not the zone: a token
+// made for some zones only, as the guide tells people to make it.
+//
+// It is only taken for that when the same token read something in another
+// zone (Collect): a token refused in every zone lacks permissions, which
+// is a failure and is reported as one. A token that lost one permission is
+// refused that read, not all three.
+func refusedZone(errs ...error) bool {
+	for _, err := range errs {
+		if !errors.Is(err, errForbidden) {
+			return false
+		}
+	}
+	return true
 }
 
 // stable reports whether an error is an answer that stays the same until
@@ -378,13 +411,52 @@ func Collect(ctx context.Context, api API, opts Options) collect.Result {
 			}
 		}
 	}
-	for _, z := range zones {
-		s.zone(z)
-		s.records(z)
-		s.loadBalancers(z)
-		rs, err := all[route](ctx, api, "/zones/{zone}/workers/routes", "/zones/"+url.PathEscape(z.ID)+"/workers/routes")
+	// Every zone is read before any is recorded: whether a zone that
+	// refuses everything is one the token was not given depends on
+	// whether the token reads another (refusedZone).
+	type zoneRead struct {
+		settings                          []setting
+		recs                              []dnsRecord
+		lbs                               []loadBalancer
+		routes                            []route
+		settingsErr, recsErr, lbsErr, err error
+	}
+	reads := make([]zoneRead, len(zones))
+	someRead := false
+	for i, z := range zones {
+		zonePath := "/zones/" + url.PathEscape(z.ID)
+		r := &reads[i]
+		r.settings, r.settingsErr = all[setting](ctx, api, "/zones/{zone}/settings", zonePath+"/settings")
+		r.recs, r.recsErr = list[dnsRecord](ctx, api, "/zones/{zone}/dns_records", zonePath+"/dns_records", 1000)
+		r.lbs, r.lbsErr = list[loadBalancer](ctx, api, "/zones/{zone}/load_balancers", zonePath+"/load_balancers", 0)
+		r.routes, r.err = all[route](ctx, api, "/zones/{zone}/workers/routes", zonePath+"/workers/routes")
+		someRead = someRead || r.settingsErr == nil || r.recsErr == nil || r.lbsErr == nil
+	}
+	for i, z := range zones {
+		r := reads[i]
+		if someRead && refusedZone(r.settingsErr, r.recsErr, r.lbsErr) {
+			mark := func(err error) error {
+				if err == nil {
+					return nil
+				}
+				return fmt.Errorf("%w: %w", errNotGiven, err)
+			}
+			// The routes too, however their read failed: a zone that is
+			// not read is not looked into for routes.
+			r.settingsErr, r.recsErr, r.lbsErr, r.err = mark(r.settingsErr), mark(r.recsErr), mark(r.lbsErr), mark(r.err)
+		}
+		s.zone(z, r.settings, r.settingsErr)
+		s.records(z, r.recs, r.recsErr)
+		s.loadBalancers(z, r.lbs, r.lbsErr)
+		rs, err := r.routes, r.err
 		if err != nil {
-			if routesErr[z.Account.ID] == nil || !stable(err) {
+			was := routesErr[z.Account.ID]
+			switch {
+			case was == nil:
+				routesErr[z.Account.ID] = err
+			case notGiven(err) && !notGiven(was):
+				// What failed is said before what was not given.
+			case notGiven(was) && !notGiven(err), !stable(err):
 				routesErr[z.Account.ID] = err
 			}
 			continue
@@ -466,6 +538,9 @@ func (s *scan) cover(k covKey) {
 		if r.note != "" {
 			c.Detail = r.note + ": " + c.Detail
 		}
+		if notGiven(r.err) {
+			c.Detail = facts.DetailNotGiven
+		}
 		switch {
 		case r.part && r.transient:
 			c.Status = facts.CoverageError
@@ -523,7 +598,7 @@ func routePattern(pattern string) string {
 // account because the same zone name can exist in two accounts.
 func region(z zone) string { return z.Account.ID + "/" + z.Name }
 
-func (s *scan) zone(z zone) {
+func (s *scan) zone(z zone, settings []setting, err error) {
 	id := ZoneID(z.Account.ID, z.Name)
 	f := s.fact("", id, "cloudflare.zone", z.Name, "zones/"+z.Name)
 	f.Attributes["zone_type"] = z.Type
@@ -539,7 +614,6 @@ func (s *scan) zone(z zone) {
 	}
 	// How Cloudflare connects to the origins of this zone. When the token
 	// cannot read settings the three values are left out, not guessed.
-	settings, err := all[setting](s.ctx, s.api, "/zones/{zone}/settings", "/zones/"+url.PathEscape(z.ID)+"/settings")
 	s.part("", coverZoneSettings, err, "", "cloudflare.zone", "zone settings were not read")
 	for _, st := range settings {
 		var v string
@@ -561,9 +635,8 @@ func (s *scan) zone(z zone) {
 // records reads a zone's DNS records and makes one fact per name and type:
 // the records of a name are a set (round robin, several MX), and a set
 // keeps its identity when one of its records is replaced.
-func (s *scan) records(z zone) {
+func (s *scan) records(z zone, recs []dnsRecord, err error) {
 	cov := s.at(region(z), "cloudflare.dns_record")
-	recs, err := list[dnsRecord](s.ctx, s.api, "/zones/{zone}/dns_records", "/zones/"+url.PathEscape(z.ID)+"/dns_records", 1000)
 	if err != nil {
 		cov.fail(err, "")
 		return
@@ -608,9 +681,8 @@ func (s *scan) records(z zone) {
 	}
 }
 
-func (s *scan) loadBalancers(z zone) {
+func (s *scan) loadBalancers(z zone, lbs []loadBalancer, err error) {
 	cov := s.at(region(z), "cloudflare.load_balancer")
-	lbs, err := list[loadBalancer](s.ctx, s.api, "/zones/{zone}/load_balancers", "/zones/"+url.PathEscape(z.ID)+"/load_balancers", 0)
 	if err != nil {
 		cov.fail(err, "")
 		return

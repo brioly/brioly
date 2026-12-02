@@ -27,6 +27,24 @@ const DefaultBaseURL = "https://api.cloudflare.com/client/v4"
 // token is wrong, or it lacks the permission the request needs.
 var ErrDenied = errors.New("cloudflare: access denied")
 
+// errForbidden is the part of ErrDenied that is a 403: the token is
+// accepted and may not do this. A 401 says the token itself is not
+// accepted, which is never a matter of what it was given.
+var errForbidden = errors.New("cloudflare: forbidden")
+
+// refusal is an ErrDenied that remembers which of the two it was. Its
+// text is what an ErrDenied wrapped with %w read as before.
+type refusal struct {
+	msg       string
+	forbidden bool
+}
+
+func (r refusal) Error() string { return r.msg }
+
+func (r refusal) Is(target error) bool {
+	return target == ErrDenied || r.forbidden && target == errForbidden
+}
+
 // ErrNotFound is returned when the API says there is no such thing (404).
 var ErrNotFound = errors.New("cloudflare: not found")
 
@@ -214,7 +232,7 @@ func (c *Client) get(ctx context.Context, what, path string) (Response, time.Dur
 	case client4xx && !fromAPI:
 		return Response{}, 0, fmt.Errorf("%w: GET %s: %s without the API's error body", ErrNotAPI, what, reason)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return Response{}, 0, fmt.Errorf("%w: GET %s: %s", ErrDenied, what, reason)
+		return Response{}, 0, refusal{msg: fmt.Sprintf("%s: GET %s: %s", ErrDenied, what, reason), forbidden: resp.StatusCode == http.StatusForbidden}
 	case resp.StatusCode == http.StatusNotFound:
 		return Response{}, 0, fmt.Errorf("%w: GET %s: %s", ErrNotFound, what, reason)
 	case client4xx:
