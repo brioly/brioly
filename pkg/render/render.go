@@ -453,6 +453,22 @@ func writeCompute(b *strings.Builder, g *graph) {
 				version = "Kubernetes " + v
 			}
 			fmt.Fprintf(b, "- Cluster **%s**: %s, API server %s — %s\n", displayName(c), version, code(strAttr(c, "server")), evidence(c))
+			for _, n := range g.targets(c.ID, facts.EdgeContains) {
+				if n.Kind != "k8s.nodes" {
+					continue
+				}
+				// What the nodes are made of; how many there are changes
+				// with every scale-out and is not said.
+				var parts []string
+				for _, p := range []struct{ key, label string }{{"instance_types", "instance types"}, {"zones", "zones"}, {"kubelet_versions", "kubelet"}, {"architectures", "architecture"}} {
+					if v := listAttr(n, p.key); len(v) > 0 {
+						parts = append(parts, p.label+" "+strings.Join(codeEach(v), ", "))
+					}
+				}
+				if len(parts) > 0 {
+					fmt.Fprintf(b, "  - Nodes: %s — %s\n", strings.Join(parts, "; "), evidence(n))
+				}
+			}
 		}
 		b.WriteString("\n")
 		writeClusterWorkloads(b, g, kclusters)

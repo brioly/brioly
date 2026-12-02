@@ -573,3 +573,90 @@ func TestAClusterReadThroughItsAPIIsItsEKSCluster(t *testing.T) {
 		t.Errorf("clusters with different endpoints are taken for one:\n%s", d)
 	}
 }
+
+// A cluster and its cloud account scanned apart and put together, when the
+// cluster is not an EKS cluster: its nodes name the EC2 instances they
+// are, which places it in their VPC, and a Service that names its load
+// balancer is reached from that load balancer.
+func TestAClusterOnInstancesIsPlacedByItsNodes(t *testing.T) {
+	now := time.Unix(0, 0)
+	mk := func(id, kind, name string, src facts.Source, attrs map[string]any) facts.Fact {
+		f := facts.NewObserved(id, kind, name, src, facts.SourceRef{Type: facts.RefARN, Value: id}, now)
+		for k, v := range attrs {
+			f.Attributes[k] = v
+		}
+		return f
+	}
+	aws := facts.Source{Connector: "aws", Scope: "1", Region: "r"}
+	kube := facts.Source{Connector: "kubernetes", Scope: "onprem"}
+	obs := facts.Derivation{Type: facts.Observed}
+	build := func(instances ...string) (*facts.Snapshot, string, string) {
+		nodes := mk("k8s:c:nodes", "k8s.nodes", "onprem", kube, map[string]any{"instance_types": []string{"m5.large"}, "zones": []string{"r-a"}})
+		nodes.Volatile = map[string]any{"count": len(instances), "instance_ids": instances}
+		s := &facts.Snapshot{
+			Facts: []facts.Fact{
+				mk("aws:vpc", "aws.ec2.vpc", "main", aws, nil), mk("aws:vpc2", "aws.ec2.vpc", "other", aws, nil),
+				mk("aws:subnet", "aws.ec2.subnet", "a", aws, nil),
+				mk("arn:aws:ec2:r:1:instance/i-0aaa", "aws.ec2.instance", "node-a", aws, nil),
+				mk("arn:aws:ec2:r:1:instance/i-0bbb", "aws.ec2.instance", "node-b", aws, nil),
+				mk("arn:aws:ec2:r:1:instance/i-0zzz", "aws.ec2.instance", "elsewhere", aws, nil),
+				mk("aws:lb", "aws.elbv2.load_balancer", "shop", aws, map[string]any{"type": "network", "scheme": "internet-facing", "dns_name": "LB-1.elb.r.amazonaws.com"}),
+				mk("k8s:c", "k8s.cluster", "onprem", kube, map[string]any{"version": "1.30", "server": "k8s.internal.example"}),
+				nodes,
+				mk("k8s:svc", "k8s.service", "web", kube, map[string]any{"namespace": "shop", "service_type": "LoadBalancer", "load_balancer_hostnames": []string{"lb-1.elb.r.amazonaws.com"}}),
+				mk("k8s:web", "k8s.workload", "web", kube, map[string]any{"workload_kind": "Deployment", "namespace": "shop"}),
+			},
+			Edges: []facts.Edge{
+				facts.NewEdge(facts.EdgeContains, "aws:vpc", "aws:subnet", obs, nil), facts.NewEdge(facts.EdgeContains, "aws:vpc", "aws:lb", obs, nil),
+				facts.NewEdge(facts.EdgeContains, "aws:subnet", "arn:aws:ec2:r:1:instance/i-0aaa", obs, nil),
+				facts.NewEdge(facts.EdgeContains, "aws:vpc", "arn:aws:ec2:r:1:instance/i-0bbb", obs, nil),
+				facts.NewEdge(facts.EdgeContains, "aws:vpc2", "arn:aws:ec2:r:1:instance/i-0zzz", obs, nil),
+				facts.NewEdge(facts.EdgeContains, "k8s:c", "k8s:c:nodes", obs, nil),
+				facts.NewEdge(facts.EdgeRunsOn, "k8s:web", "k8s:c", obs, nil), facts.NewEdge(facts.EdgeRunsOn, "k8s:svc", "k8s:c", obs, nil),
+				facts.NewEdge(facts.EdgeRoutesTo, "k8s:svc", "k8s:web", obs, nil),
+			},
+			Coverage: []facts.Coverage{{Connector: "kubernetes", Scope: "onprem", Kind: "k8s.workload", Status: facts.CoverageComplete}},
+		}
+		if err := s.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		components.Build(s, nil)
+		if err := s.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		g := newGraph(s)
+		return s, Diagram(g), Architecture(g, "")
+	}
+	has := func(s *facts.Snapshot, typ, from, to string) bool {
+		for _, e := range s.Edges {
+			if e.Type == typ && e.From == from && e.To == to {
+				return true
+			}
+		}
+		return false
+	}
+	vpc, cluster, web, lb := nodeID("aws:vpc"), nodeID("k8s:c"), nodeID("k8s:web"), nodeID("aws:lb")
+
+	s, d, arch := build("i-0aaa", "i-0bbb", "i-0gone")
+	if !has(s, facts.EdgeContains, "aws:vpc", "k8s:c") {
+		t.Error("the cluster is not placed in the VPC of its nodes")
+	}
+	if !has(s, facts.EdgeRoutesTo, "aws:lb", "k8s:svc") {
+		t.Error("the load balancer the Service names does not lead to it")
+	}
+	in := strings.Index(d, "subgraph "+vpc)
+	if in < 0 || strings.Index(d, "subgraph "+cluster) < in || !strings.Contains(d, lb+" --> "+web) {
+		t.Errorf("the cluster is not drawn inside the VPC with a line from the load balancer to the workload:\n%s", d)
+	}
+	// Which machines the nodes are is not printed: it changes with every scale-out.
+	if !strings.Contains(arch, "  - Nodes: instance types `m5.large`; zones `r-a` — `k8s:c:nodes`\n") {
+		t.Errorf("the nodes are not described by what they are made of:\n%s", arch)
+	}
+
+	// Nodes in two VPCs, or none the scan knows: the cluster is placed nowhere.
+	for name, ids := range map[string][]string{"two VPCs": {"i-0aaa", "i-0zzz"}, "unknown": {"i-0gone"}, "none": {}} {
+		if s, _, _ := build(ids...); has(s, facts.EdgeContains, "aws:vpc", "k8s:c") || has(s, facts.EdgeContains, "aws:vpc2", "k8s:c") {
+			t.Errorf("%s: the cluster is placed in a VPC", name)
+		}
+	}
+}

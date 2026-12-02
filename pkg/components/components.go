@@ -145,6 +145,7 @@ func (ix *index) connected(id string) bool {
 // The returned warnings are meant for the user.
 func Build(s *facts.Snapshot, reg *Registry) []string {
 	linkClusters(s)
+	linkNodes(s)
 	linkHosts(s)
 	warnings := linkDeploys(s)
 	ix := newIndex(s)

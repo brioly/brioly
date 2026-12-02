@@ -29,6 +29,7 @@ Name the basis in plain words, not by the rule's name. What each one means:
 
 - `rule:name-match`: exactly one repository has the name of the workload, of the image it runs, or of the repository the workload itself names as its source. The link rests on that name; brioly did not check that the code is what runs.
 - `rule:api-server`: a Kubernetes cluster that was read through its API server is an EKS cluster: the address the API was read at is the endpoint AWS reports for that cluster. This one is stated, not inferred. Write of them as one cluster, under the EKS cluster's name.
+- `rule:node-instances`: a Kubernetes cluster that is not an EKS cluster is placed in a VPC because its nodes are EC2 instances of that VPC. This one is stated, not inferred.
 - `rule:deploy-path`: a workflow of that repository deploys the workload or pushes the image it runs, so the repository is taken to be its code.
 - `rule:deploy-target`: a workflow names what it deploys (a service, function, workload or project), and one resource that was read has that name. The workflow does not state everything that would identify it (the account, the region or the cluster). A deploy with the Vercel CLI names no project at all: it is linked to the one Vercel project that is connected to the workflow's repository (of several, the one built from the directory the deploy runs in).
 - `rule:image-push`: a workflow pushes an image with the name of the image that runs, without stating which registry.

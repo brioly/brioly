@@ -8,7 +8,7 @@ import (
 // RegistryVersion changes whenever the classification or a normalization
 // rule below changes. It is part of a snapshot's baseline key: snapshots
 // with different keys are not diffed against each other.
-const RegistryVersion = 12
+const RegistryVersion = 13
 
 // Kind declares, for one fact kind, which attributes exist and what a change
 // to each of them means. See docs/design/fact-schema-v1.md.
@@ -275,6 +275,14 @@ var Kinds = map[string]Kind{
 	// k8s.cluster is a cluster no cloud collector describes (read through a
 	// kubeconfig): an EKS cluster read the same way stays an aws.eks.cluster.
 	"k8s.cluster": {Structural: []string{"version"}, Detail: []string{"git_version", "server"}, Anchor: true},
+	// k8s.nodes is one fact for the nodes of a cluster, not one per node:
+	// nodes come and go with every scale-out, and what they are made of
+	// does not. instance_ids says which machines they are in this scan
+	// (volatile: it is used to find the cluster's VPC and not printed).
+	"k8s.nodes": {
+		Detail:   []string{"instance_types", "zones", "kubelet_versions", "architectures"},
+		Volatile: []string{"count", "instance_ids"},
+	},
 	"k8s.service": {Structural: []string{"namespace", "service_type", "ports", "port_mappings"}, Detail: []string{"load_balancer_hostnames"}},
 	"k8s.ingress": {
 		Structural: []string{"namespace", "ingress_class", "hosts", "routes", "tls"},
