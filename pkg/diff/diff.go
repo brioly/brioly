@@ -40,7 +40,11 @@ const (
 	ComponentRemoved  = "component_removed"
 	MembershipChanged = "membership_changed"
 	CoverageChanged   = "coverage_changed"
-	AnnotationStale   = "annotation_stale"
+	// CoverageRestored: a list that was not read in full before is read in
+	// full now. Without it a reader of the changes sees a list stop being
+	// read and never sees that it is read again.
+	CoverageRestored = "coverage_restored"
+	AnnotationStale  = "annotation_stale"
 )
 
 // Change is one attribute's before and after value.
@@ -370,6 +374,11 @@ func (d *differ) coverage() {
 		if ok && was == facts.CoverageComplete && now != facts.CoverageComplete {
 			parts := strings.Split(key, "\x00")
 			d.emit(Event{Type: CoverageChanged, Severity: Medium, RuleID: "coverage-lost", Subject: strings.Join(parts, "/"), Kind: parts[3],
+				Changes: []Change{{Attribute: "status", Before: was, After: now}}})
+		}
+		if ok && was != facts.CoverageComplete && now == facts.CoverageComplete {
+			parts := strings.Split(key, "\x00")
+			d.emit(Event{Type: CoverageRestored, Severity: Info, RuleID: "coverage-restored", Subject: strings.Join(parts, "/"), Kind: parts[3],
 				Changes: []Change{{Attribute: "status", Before: was, After: now}}})
 		}
 	}

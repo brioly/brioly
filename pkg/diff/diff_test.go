@@ -276,13 +276,20 @@ func TestFailedListingAndRecoveryProduceNoFalseEvents(t *testing.T) {
 	for name, pair := range map[string][2]env{"failure": {base(), failed}, "recovery": {failed, base()}} {
 		r := Compare(build(t, pair[0]), build(t, pair[1]))
 		for _, e := range r.Events {
-			if e.Type != CoverageChanged {
+			if e.Type != CoverageChanged && e.Type != CoverageRestored {
 				t.Errorf("%s: unexpected event %s %s (%s, %s)", name, e.Type, e.Subject, e.Severity, e.RuleID)
 			}
 		}
 	}
-	if r := Compare(build(t, base()), build(t, failed)); len(r.Events) != 1 || r.Events[0].Type != CoverageChanged {
-		t.Errorf("the lost coverage itself must be reported: %+v", r.Events)
+	lost := Compare(build(t, base()), build(t, failed))
+	if len(lost.Events) != 1 || lost.Events[0].Type != CoverageChanged {
+		t.Errorf("the lost coverage itself must be reported: %+v", lost.Events)
+	}
+	// And that it is read again, about the same list: otherwise whoever
+	// reads the changes sees it stop being read and never come back.
+	back := Compare(build(t, failed), build(t, base()))
+	if len(back.Events) != 1 || back.Events[0].Type != CoverageRestored || back.Events[0].Severity != Info || back.Events[0].Subject != lost.Events[0].Subject {
+		t.Errorf("the coverage that came back must be reported once, as info: %+v", back.Events)
 	}
 	// A gap that is the same in both snapshots does not silence real changes.
 	a, b := base(), base()
