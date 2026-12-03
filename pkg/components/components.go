@@ -316,19 +316,24 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 		}
 	}
 
+	same := facts.SameClusters(s)
 	// Platforms: an EKS cluster, its node groups and their Auto Scaling
 	// groups.
 	for _, f := range s.Facts {
 		// A cluster read through its API server that is an EKS cluster
 		// (linkClusters) is part of that cluster's component.
-		if f.Kind == "k8s.cluster" && len(ix.targets(f.ID, facts.EdgeRunsOn, "aws.eks.cluster")) == 0 {
+		if _, eks := same[f.ID]; f.Kind == "k8s.cluster" && !eks {
 			add(f, RolePlatform)
 		}
 		if f.Kind != "aws.eks.cluster" {
 			continue
 		}
 		c := add(f, RolePlatform)
-		c.Members = append(c.Members, ix.sources(f.ID, facts.EdgeRunsOn, "k8s.cluster")...)
+		for _, api := range ix.sources(f.ID, facts.EdgeRunsOn, "k8s.cluster") {
+			if same[api] == f.ID {
+				c.Members = append(c.Members, api)
+			}
+		}
 		for _, ng := range ix.targets(f.ID, facts.EdgeContains, "aws.eks.nodegroup") {
 			c.Members = append(c.Members, ng)
 			c.Members = append(c.Members, ix.targets(ng, facts.EdgeContains, "aws.autoscaling.group")...)

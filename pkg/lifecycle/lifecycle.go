@@ -188,6 +188,7 @@ func Find(s *facts.Snapshot, at time.Time, table *Table) []Item {
 		}
 		items = append(items, it)
 	}
+	same := facts.SameClusters(s)
 	for _, f := range s.Facts {
 		attr := func(k string) string { v, _ := f.Attributes[k].(string); return v }
 		detail := func(k string) string { v, _ := f.Details[k].(string); return v }
@@ -195,6 +196,11 @@ func Find(s *facts.Snapshot, at time.Time, table *Table) []Item {
 		case "aws.eks.cluster":
 			add(f, "EKS cluster", "amazon-eks", attr("version"), attr("version"))
 		case "k8s.cluster":
+			// An EKS cluster read through its API server is listed once,
+			// as the EKS cluster: its support dates are Amazon's.
+			if _, eks := same[f.ID]; eks {
+				continue
+			}
 			if v := attr("version"); v != "" {
 				add(f, "Kubernetes cluster", "kubernetes", v, strings.TrimPrefix(v, "v"), majorMinor(v))
 			}

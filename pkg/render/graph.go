@@ -22,6 +22,9 @@ type graph struct {
 	// deploy says, per deploy target, whether what it names was found
 	// (components.DeployStatuses). Nil means not worked out yet.
 	deploy map[string]components.DeployStatus
+	// same says which clusters read through their API server are an EKS
+	// cluster (facts.SameClusters). Nil means not worked out yet.
+	same map[string]string
 }
 
 // liveConnector is the connector of facts read from a cluster's API server;
@@ -143,12 +146,11 @@ func (g *graph) servicesBehind(lbID string) []facts.Fact {
 // eksOf returns the EKS cluster that a cluster read through its API server
 // is: the two have the same API endpoint (components' rule:api-server).
 func (g *graph) eksOf(clusterID string) (facts.Fact, bool) {
-	for _, c := range g.targets(clusterID, facts.EdgeRunsOn) {
-		if c.Kind == "aws.eks.cluster" && g.byID[clusterID].Kind == "k8s.cluster" {
-			return c, true
-		}
+	if g.same == nil {
+		g.same = facts.SameClusters(g.snap)
 	}
-	return facts.Fact{}, false
+	eks, ok := g.same[clusterID]
+	return g.byID[eks], ok
 }
 
 // apisOf returns the clusters read through their API server that are this
@@ -156,7 +158,7 @@ func (g *graph) eksOf(clusterID string) (facts.Fact, bool) {
 func (g *graph) apisOf(eksID string) []facts.Fact {
 	var out []facts.Fact
 	for _, c := range g.sources(eksID, facts.EdgeRunsOn) {
-		if c.Kind == "k8s.cluster" {
+		if eks, ok := g.eksOf(c.ID); ok && eks.ID == eksID {
 			out = append(out, c)
 		}
 	}
