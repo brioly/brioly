@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -278,6 +279,24 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 		fmt.Fprintf(&data, "| %s | %s | %v | %v | %s | %s |\n", mdEscape(displayName(d)), strAttr(d, "engine"), public, encrypted, multi, evidence(d))
 	}
 
+	// A DynamoDB table has no address in a network, so there is nothing
+	// to judge the way a database is judged, and no finding is made: the
+	// table's own settings are listed, and the section says what decides
+	// who reaches it and that it was not read.
+	var tables strings.Builder
+	for _, t := range g.kind("aws.dynamodb.table") {
+		if slices.Contains(listAttr(t, "unread"), "description") {
+			fmt.Fprintf(&tables, "| %s | not read | not read | not read | not read | %s |\n", mdEscape(displayName(t)), evidence(t))
+			continue
+		}
+		encryption := map[string]string{"aws_owned_key": "AWS owned key", "KMS": "KMS key"}[strAttr(t, "encryption")]
+		if encryption == "" {
+			encryption = dash(strAttr(t, "encryption"))
+		}
+		fmt.Fprintf(&tables, "| %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(t)), encryption, yesNo(boolAttr(t, "deletion_protection")),
+			dash(strAttr(t, "stream")), dash(strings.Join(listAttr(t, "replica_regions"), ", ")), evidence(t))
+	}
+
 	rank := map[string]int{levelHigh: 0, levelMedium: 1, levelLow: 2}
 	sort.SliceStable(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
@@ -327,6 +346,9 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 		moreHigh += "; an IAM role whose trust policy lets any AWS principal assume it without a condition"
 		moreMedium = "; an IAM role that trusts an identity provider without any condition"
 		notIAM = "- IAM: what a role may do (policy documents are not read), the conditions of a trust policy, users, groups and access keys.\n"
+	}
+	if scanned(raw, "aws.dynamodb.table") {
+		notStorage += "- DynamoDB: who may read or write a table (IAM policies and the table's resource policy are not read), and what is in it.\n"
 	}
 	cloudFront, apiGateway := scanned(raw, "aws.cloudfront.distribution"), scanned(raw, "aws.apigateway.api")
 	if cloudFront {
@@ -387,8 +409,16 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	if groups.Len() > 0 {
 		b.WriteString("## Security groups open to the internet\n\nRules whose source is `0.0.0.0/0` or `::/0`.\n\n| Security group | Rule | Opens | Attached to | Level | Source |\n|---|---|---|---|---|---|\n" + groups.String() + "\n")
 	}
+	if data.Len() > 0 || tables.Len() > 0 {
+		b.WriteString("## Data stores\n\n")
+	}
 	if data.Len() > 0 {
-		b.WriteString("## Data stores\n\n| Database | Engine | Public address | Encrypted | Multi-AZ | Source |\n|---|---|---|---|---|---|\n" + data.String() + "\n")
+		b.WriteString("| Database | Engine | Public address | Encrypted | Multi-AZ | Source |\n|---|---|---|---|---|---|\n" + data.String() + "\n")
+	}
+	if tables.Len() > 0 {
+		b.WriteString("### DynamoDB tables\n\nA table has no address in a network: it is reached through the AWS API, and who may read or write it is decided by IAM policies and the table's own resource policy. " +
+			"brioly reads neither, so this review does not say who can reach a table and makes no finding about one. What follows is what each table's settings say.\n\n" +
+			"| Table | Encryption at rest | Deletion protection | Stream | Replicas | Source |\n|---|---|---|---|---|---|\n" + tables.String() + "\n")
 	}
 	if buckets != "" {
 		b.WriteString("## S3 buckets\n\nWhat AWS itself reports about each bucket. \"Policy public\" is AWS's judgment of the bucket policy (the policy is not read); the two block columns list the public access block settings that are on, for the bucket and for the account. " +
