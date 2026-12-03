@@ -11,7 +11,7 @@ import (
 // TechStack renders tech-stack.md.
 func TechStack(g *graph) string {
 	var b strings.Builder
-	b.WriteString("# Tech stack\n\n" + generatedNote + "\n")
+	b.WriteString("# Tech stack\n\n" + g.generatedNote() + "\n")
 
 	if clouds := cloudSummary(g); clouds != "" {
 		b.WriteString("## Cloud services in use\n\n" + clouds + "\n")
@@ -74,11 +74,26 @@ func TechStack(g *graph) string {
 				counts[strAttr(r, "resource_type")]++
 			}
 			b.WriteString("### Infrastructure as code (Terraform)\n\n")
-			for _, t := range sortedCountKeys(counts) {
-				fmt.Fprintf(&b, "- %s × %d\n", code(t), counts[t])
-			}
 			for _, m := range mods {
 				fmt.Fprintf(&b, "- module %s from %s — %s\n", code(m.Name), code(strAttr(m, "source")), evidence(m))
+			}
+			if len(tf) > 0 {
+				// What is declared, by the service it is of; the full list
+				// of resource types is long and is folded away.
+				services := map[string]int{}
+				for t, n := range counts {
+					services[terraformService(t)] += n
+				}
+				var parts []string
+				for _, sv := range sortedCountKeys(services) {
+					parts = append(parts, fmt.Sprintf("%s × %d", sv, services[sv]))
+				}
+				fmt.Fprintf(&b, "- %s declared, by provider and service: %s\n\n", counted(len(tf), "resource", "resources"), strings.Join(parts, ", "))
+				var types []string
+				for _, t := range sortedCountKeys(counts) {
+					types = append(types, fmt.Sprintf("%s × %d", code(t), counts[t]))
+				}
+				fmt.Fprintf(&b, "<details><summary>Resource types (%d)</summary>\n\n%s\n\n</details>\n", len(counts), strings.Join(types, ", "))
 			}
 			b.WriteString("\n")
 		}
@@ -178,16 +193,41 @@ func cloudSummary(g *graph) string {
 	return b.String()
 }
 
+// terraformService is the provider and service of a Terraform resource
+// type, as its name says them: "aws_eks" of aws_eks_node_group. A type with
+// fewer than two parts is itself.
+func terraformService(resourceType string) string {
+	parts := strings.SplitN(resourceType, "_", 3)
+	if len(parts) < 3 {
+		return resourceType
+	}
+	return parts[0] + "_" + parts[1]
+}
+
+// counted is "1 resource" or "3 resources".
+func counted(n int, one, many string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
+
 func languageList(repo facts.Fact) string {
 	var langs map[string]int
-	switch v := repo.Attributes["languages"].(type) {
+	// A detail, so it is not among the fact's structural attributes.
+	switch v := value(repo, "languages").(type) {
 	case map[string]int:
 		langs = v
 	case map[string]any:
 		langs = map[string]int{}
 		for k, n := range v {
-			if f, ok := n.(float64); ok {
-				langs[k] = int(f)
+			switch t := n.(type) {
+			case float64:
+				langs[k] = int(t)
+			case int:
+				langs[k] = t
+			case int64:
+				langs[k] = int(t)
 			}
 		}
 	}

@@ -121,3 +121,35 @@ func madeOf(g *graph, c facts.Component) string {
 	}
 	return strings.Join(parts, "; ")
 }
+
+// KindNoun says what one fact of a kind is called in a sentence ("queue",
+// "load balancer"), or "" for a kind without a name.
+func KindNoun(kind string) string { return kindNouns[kind][0] }
+
+// ComponentTitles gives every component the name a reader is shown, by
+// component ID: its name, and where several components have the same name
+// (a queue and a database both called "orders"), the name with what its
+// anchor is, "orders (queue)". Two of one name and one kind keep the same
+// title: nothing short tells them apart.
+func ComponentTitles(s *facts.Snapshot) map[string]string {
+	shared := map[string]int{}
+	for _, c := range s.Components {
+		shared[c.Name]++
+	}
+	kind := map[string]string{}
+	for _, c := range s.Components {
+		if shared[c.Name] > 1 {
+			if f, ok := s.FactByID(c.Anchor); ok {
+				kind[c.ID] = f.Kind
+			}
+		}
+	}
+	out := make(map[string]string, len(s.Components))
+	for _, c := range s.Components {
+		out[c.ID] = c.Name
+		if noun := KindNoun(kind[c.ID]); noun != "" {
+			out[c.ID] = c.Name + " (" + noun + ")"
+		}
+	}
+	return out
+}

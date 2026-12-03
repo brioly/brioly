@@ -104,7 +104,15 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 		rawByID[f.ID] = f
 	}
 	var findings []finding
-	add := func(level, what string, f facts.Fact) { findings = append(findings, finding{level, what, f}) }
+	said := map[[3]string]bool{}
+	add := func(level, what string, f facts.Fact) {
+		// The same thing found twice about one resource (a rule for IPv4
+		// and one for IPv6) is one finding.
+		if key := [3]string{level, what, f.ID}; !said[key] {
+			said[key] = true
+			findings = append(findings, finding{level, what, f})
+		}
+	}
 
 	// ---- Security groups ----
 	var groups strings.Builder
@@ -135,7 +143,13 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 				level, note = levelLow, " (not attached to anything)"
 			}
 			fmt.Fprintf(&groups, "| %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(sg)), code(Escape(rule)), why, mdEscape(use), level, evidence(sg))
-			add(level, fmt.Sprintf("Security group open to the internet on %s%s", why, note), sg)
+			// One finding per rule, so it says which port: the rules for
+			// 80 and for 443 are two findings, not one listed twice.
+			port := ""
+			if parts := strings.SplitN(rule, ":", 3); !strings.ContainsAny(why, "0123456789") && why != "every port" && why != "ICMP" {
+				port = " (" + Escape(parts[1]) + ")"
+			}
+			add(level, fmt.Sprintf("Security group open to the internet on %s%s%s", why, port, note), sg)
 		}
 	}
 
@@ -297,12 +311,12 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 		}
 		multi := "—"
 		if d.Kind == "aws.rds.instance" {
-			multi = fmt.Sprint(boolAttr(d, "multi_az"))
+			multi = yesNo(boolAttr(d, "multi_az"))
 			if !boolAttr(d, "multi_az") {
 				add(levelLow, "Database instance runs in one availability zone", d)
 			}
 		}
-		fmt.Fprintf(&data, "| %s | %s | %v | %v | %s | %s |\n", mdEscape(displayName(d)), strAttr(d, "engine"), public, encrypted, multi, evidence(d))
+		fmt.Fprintf(&data, "| %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(d)), strAttr(d, "engine"), yesNo(public), yesNo(encrypted), multi, evidence(d))
 	}
 
 	// A DynamoDB table has no address in a network, so there is nothing

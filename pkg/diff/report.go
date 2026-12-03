@@ -13,10 +13,17 @@ func Format(r Result, verbose bool) string {
 		return "The two snapshots were classified differently (schema, kind registry or label allowlist changed), so they cannot be compared. The newer one is the new baseline.\n"
 	}
 	counts := r.Counts()
+	// What a change of the kind registry kept from being compared is said
+	// whatever was found in the rest.
+	var left string
+	for _, note := range r.NotCompared {
+		left += "Not compared, because brioly changed how it reads " + note + ". Everything else was compared.\n"
+	}
 	if len(r.Events) == 0 {
-		return "No changes.\n"
+		return "No changes.\n" + left
 	}
 	var b strings.Builder
+	b.WriteString(left)
 	fmt.Fprintf(&b, "%d high, %d medium, %d low, %d info\n", counts[High], counts[Medium], counts[Low], counts[Info])
 	for _, sev := range []string{High, Medium, Low, Info} {
 		if counts[sev] == 0 || (sev == Info && !verbose) {
@@ -36,7 +43,14 @@ func Format(r Result, verbose bool) string {
 				continue
 			}
 			for _, c := range e.Changes {
-				fmt.Fprintf(&b, "  - %s: `%s` → `%s`\n", c.Attribute, show(c.Before), show(c.After))
+				before, after := show(c.Before), show(c.After)
+				if c.BeforeName != "" {
+					before = c.BeforeName
+				}
+				if c.AfterName != "" {
+					after = c.AfterName
+				}
+				fmt.Fprintf(&b, "  - %s: `%s` → `%s`\n", c.Attribute, before, after)
 			}
 		}
 	}

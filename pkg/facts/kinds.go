@@ -7,8 +7,49 @@ import (
 
 // RegistryVersion changes whenever the classification or a normalization
 // rule below changes. It is part of a snapshot's baseline key: snapshots
-// with different keys are not diffed against each other.
-const RegistryVersion = 17
+// with different keys are compared only in what RegistryChanges says the
+// versions between them left alone, and not at all when it does not say.
+const RegistryVersion = 18
+
+// RegistryChange says what one registry version changed in how facts are
+// read, written or put together. Two snapshots on either side of the
+// version differ in exactly that for a reason that is not a change in what
+// was scanned, so a comparison leaves that out and compares the rest
+// (diff.Compare). What is listed must be everything the version changed:
+// anything left out shows up as changes nobody made.
+type RegistryChange struct {
+	// Note completes "brioly changed how it reads …" for a reader of the
+	// comparison.
+	Note string
+	// Kinds are new with this version, or their facts are identified or
+	// written differently as a whole: nothing of them is compared, nor any
+	// relationship they are an end of.
+	Kinds []string
+	// Attributes ("kind.attribute") are new, written differently or of
+	// another tier: they are not compared; the rest of the fact is.
+	Attributes []string
+	// Producers are the rules (an edge's Derivation.Producer) that are new
+	// or decide differently: the relationships they make are not compared.
+	Producers []string
+	// Members are kinds whose facts join components they did not join
+	// before, or no longer join: such a fact joining or leaving a component
+	// is not compared.
+	Members []string
+	// Grouping: components are put together differently in a way Members
+	// does not cover, so components and their members are not compared.
+	Grouping bool
+}
+
+// RegistryChanges has an entry for every registry version that says what
+// it changed. A version without one (every version up to 17, which were
+// not recorded) cannot be compared across.
+var RegistryChanges = map[int]RegistryChange{
+	18: {Note: "which entry point a web ACL belongs to (it is now part of the load balancer or distribution it stands in front of)", Members: []string{"aws.wafv2.web_acl"}},
+}
+
+// firstRecordedVersion is the first registry version that has to say what
+// it changed.
+const firstRecordedVersion = 18
 
 // Kind declares, for one fact kind, which attributes exist and what a change
 // to each of them means. See docs/design/fact-schema-v1.md.

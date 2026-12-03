@@ -25,6 +25,19 @@ type graph struct {
 	// same says which clusters read through their API server are an EKS
 	// cluster (facts.SameClusters). Nil means not worked out yet.
 	same map[string]string
+	// hosted: the documents are shown by a service, not written as files
+	// next to facts.json and a components file (Hosted).
+	hosted bool
+}
+
+// inFacts completes "… is/are" for something that is collected and not
+// shown in the documents: a reader of the files can look in facts.json, a
+// reader of a hosted document has no such file.
+func (g *graph) inFacts() string {
+	if g.hosted {
+		return "collected, and not shown in this document"
+	}
+	return "in facts.json"
 }
 
 // liveConnector is the connector of facts read from a cluster's API server;

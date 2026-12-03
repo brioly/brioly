@@ -217,9 +217,10 @@ func TestCleanAndRunAtOnce(t *testing.T) {
 func TestPuttingAnOldSnapshotTogetherKeepsItsClassification(t *testing.T) {
 	old := func(id string, fs ...facts.Fact) *facts.Snapshot {
 		s := snap(t, id, fs, nil)
-		// As a snapshot stored by the version before reads: one registry
-		// version back.
-		cur, before := fmt.Sprintf(":%d:", facts.RegistryVersion), fmt.Sprintf(":%d:", facts.RegistryVersion-1)
+		// As a snapshot reads that was stored by a version from before
+		// registry versions said what they changed: nothing can be
+		// compared across those.
+		cur, before := fmt.Sprintf(":%d:", facts.RegistryVersion), ":1:"
 		if !strings.Contains(s.BaselineKey, cur) {
 			t.Fatalf("baseline key %q", s.BaselineKey)
 		}
