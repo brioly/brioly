@@ -57,7 +57,7 @@ func Rule(producer string) bool {
 	switch producer {
 	case ProducerNameMatch, ProducerK8sServiceTag, ProducerK8sManifestMatch,
 		ProducerHostMatch, ProducerIngressHost, ProducerServiceName, ProducerProjectDomain,
-		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath, ProducerGitLink:
+		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath, ProducerGitLink, ProducerTableName:
 		return true
 	}
 	return false
@@ -147,6 +147,7 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 	linkClusters(s)
 	linkNodes(s)
 	linkHosts(s)
+	linkRefs(s)
 	warnings := linkDeploys(s)
 	ix := newIndex(s)
 	comps := map[string]*facts.Component{} // by anchor fact ID

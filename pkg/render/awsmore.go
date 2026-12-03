@@ -476,18 +476,11 @@ func moreExposure(g *graph, rawByID map[string]facts.Fact, add func(level, what 
 func awsLinks(g *graph, drawn map[string]bool) (links, events []diagramLink) {
 	requestKinds := map[string]bool{"aws.cloudfront.distribution": true, "aws.apigateway.api": true}
 	for _, f := range g.snap.Facts {
-		if !drawn[f.ID] || !(requestKinds[f.Kind] || flowKinds[f.Kind]) {
+		if !drawn[f.ID] || !(requestKinds[f.Kind] || flowKinds[f.Kind] || f.Kind == "aws.dynamodb.table") {
 			continue
 		}
-		switch f.Kind {
-		case "aws.cloudfront.distribution":
-			if boolAttr(f, "enabled") {
-				links = append(links, diagramLink{"internet", "-->", nodeID(f.ID)})
-			}
-		case "aws.apigateway.api":
-			if strAttr(f, "endpoint_type") != "PRIVATE" && (!boolAttr(f, "default_endpoint_disabled") || len(listAttr(f, "domains")) > 0) {
-				links = append(links, diagramLink{"internet", "-->", nodeID(f.ID)})
-			}
+		if requestKinds[f.Kind] && facesInternet(f) {
+			links = append(links, diagramLink{"internet", "-->", nodeID(f.ID)})
 		}
 		for _, t := range g.targets(f.ID, facts.EdgeRoutesTo) {
 			to := t.ID

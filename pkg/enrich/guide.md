@@ -38,6 +38,7 @@ Name the basis in plain words, not by the rule's name. What each one means:
 - `rule:ingress-host`: a DNS record has the host name an Ingress serves. The record's target matches nothing brioly read.
 - `rule:project-domain`: a DNS record has a host name that is assigned to a Vercel project. The record points at an IP address, which brioly cannot tie to Vercel or to anything else it read.
 - `rule:service-name`: a tunnel routes to the in-cluster name of a Service, and one cluster that was read has a Service of that name. The name does not say which cluster the tunnel runs in.
+- `rule:table-name`: a workload has an environment variable whose name says it holds a table, and its value is the name of exactly one DynamoDB table that was read. The name does not say in which account or region the workload reads the table, nor that it reads it at all.
 
 For an inferred connection with no basis, or with one that is not in this list, say only that brioly inferred the connection.
 

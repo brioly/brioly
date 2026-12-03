@@ -20,14 +20,19 @@ var diagramKinds = map[string]string{
 	"cloudflare.worker": "fn", "cloudflare.pages_project": "svc",
 	"vercel.project":              "svc",
 	"aws.cloudfront.distribution": "lb", "aws.apigateway.api": "lb", "aws.elasticache.cache": "db",
+	"aws.dynamodb.table": "db",
 	// Drawn only when a line reaches them (see flowKinds).
-	"aws.s3.bucket": "db", "aws.dynamodb.table": "db", "aws.sqs.queue": "svc", "aws.sns.topic": "svc",
+	"aws.s3.bucket": "db", "aws.sqs.queue": "svc", "aws.sns.topic": "svc",
+	// Drawn only in front of something drawn (see webACLArea).
+	"aws.wafv2.web_acl": "lb",
 }
 
 // flowKinds are drawn only when something leads to them or they lead to
-// something: most accounts hold many buckets, tables, queues and topics
-// that are part of no flow the diagram shows.
-var flowKinds = map[string]bool{"aws.s3.bucket": true, "aws.dynamodb.table": true, "aws.sqs.queue": true, "aws.sns.topic": true}
+// something: most accounts hold many buckets, queues and topics that are
+// part of no flow the diagram shows. A table is always drawn, as a
+// database is: it is where a system keeps its data, whether or not the
+// scan could tell what reads it.
+var flowKinds = map[string]bool{"aws.s3.bucket": true, "aws.sqs.queue": true, "aws.sns.topic": true}
 
 // inFlow reports whether a routes_to or depends_on relationship ties a fact
 // to another fact that was read.
@@ -47,6 +52,13 @@ const cloudflareArea = "\x00cloudflare"
 // vercelArea is the key of the diagram area that holds the projects hosted
 // on Vercel. It sorts after Cloudflare and before every VPC.
 const vercelArea = "\x00vercel"
+
+// webACLArea is the key of the diagram area that holds the WAF web ACLs
+// that stand in front of something drawn: a load balancer, a distribution
+// or an API. Requests reach those through the web ACL, so the line from
+// the internet goes to the web ACL and on from there. It sorts after
+// Cloudflare and Vercel and before every VPC.
+const webACLArea = "\x00waf"
 
 // SystemDiagram is the system diagram as data: the boxes and lines Diagram
 // draws, for a reader that draws the picture itself; the files the CLI
@@ -223,10 +235,37 @@ func diagramOf(g *graph) *SystemDiagram {
 		if f.Kind == "cloudflare.zone" && !servesHosts(g, f) {
 			continue // a zone of mail and text records only is not part of the request flow
 		}
+		if f.Kind == "aws.wafv2.web_acl" {
+			continue // added below, once it is known what is drawn
+		}
 		nodes = append(nodes, f)
 	}
 	if len(nodes) == 0 {
 		return nil
+	}
+	// A web ACL is drawn when it stands in front of something drawn that
+	// the internet reaches: a load balancer or a distribution. The picture
+	// then says "requests from the internet pass the web ACL", and it must
+	// not say so of anything else: a web ACL on an internal load balancer
+	// is in the document's table only (a line from it would put the
+	// internal one on a path from the internet), and so is one on an API,
+	// where it may be on some stages and not on others.
+	behindACL := map[string][]string{} // web ACL -> the drawn resources behind it
+	{
+		drawn := map[string]bool{}
+		for _, n := range nodes {
+			drawn[n.ID] = true
+		}
+		for _, a := range g.kind("aws.wafv2.web_acl") {
+			for _, r := range g.sources(a.ID, facts.EdgeUses) {
+				if drawn[r.ID] && r.Kind != "aws.apigateway.api" && facesInternet(r) {
+					behindACL[a.ID] = append(behindACL[a.ID], r.ID)
+				}
+			}
+			if len(behindACL[a.ID]) > 0 {
+				nodes = append(nodes, a)
+			}
+		}
 	}
 	// Kubernetes workloads: every one read from a cluster; one that is only
 	// declared in a repository is drawn when a load balancer leads to it.
@@ -282,6 +321,9 @@ func diagramOf(g *graph) *SystemDiagram {
 		if strings.HasPrefix(n.Kind, "vercel.") {
 			key = vercelArea
 		}
+		if n.Kind == "aws.wafv2.web_acl" {
+			key = webACLArea
+		}
 		if _, seen := byVPC[key]; !seen {
 			vpcIDs = append(vpcIDs, key)
 		}
@@ -303,6 +345,8 @@ func diagramOf(g *graph) *SystemDiagram {
 			area.ID, area.Label = nodeID(vpcID), "Cloudflare"
 		case vercelArea:
 			area.ID, area.Label = nodeID(vpcID), "Vercel"
+		case webACLArea:
+			area.ID, area.Label = nodeID(vpcID), "AWS WAF"
 		default:
 			area.ID, area.Label, area.fact = nodeID(vpcID), "VPC "+label(displayName(g.byID[vpcID])), vpcID
 		}
@@ -342,7 +386,7 @@ func diagramOf(g *graph) *SystemDiagram {
 	var links []link
 	dependency := map[link]bool{} // lines that are only ever a dependency
 	for _, lb := range g.kind("aws.elbv2.load_balancer") {
-		if strAttr(lb, "scheme") == "internet-facing" {
+		if facesInternet(lb) {
 			links = append(links, link{"internet", "-->", nodeID(lb.ID)})
 		}
 		// Solid when the cluster itself reports the path; dotted when it is
@@ -388,6 +432,26 @@ func diagramOf(g *graph) *SystemDiagram {
 		}
 		links = append(links, link(l))
 	}
+	// Requests from the internet reach what is behind a web ACL through
+	// it: the line from the internet goes to the web ACL, and one line
+	// goes on from the web ACL to each resource behind it.
+	front := map[string][]string{} // node behind a web ACL -> its web ACLs
+	for acl, rs := range behindACL {
+		for _, r := range rs {
+			front[nodeID(r)] = append(front[nodeID(r)], nodeID(acl))
+			links = append(links, link{nodeID(acl), "-->", nodeID(r)})
+		}
+	}
+	for i := 0; i < len(links); i++ {
+		l := links[i]
+		if l.from != "internet" || len(front[l.to]) == 0 {
+			continue
+		}
+		links[i].to = front[l.to][0]
+		for _, acl := range front[l.to][1:] {
+			links = append(links, link{"internet", l.arrow, acl})
+		}
+	}
 	path := map[link]bool{}
 	for _, l := range links {
 		path[l] = true
@@ -427,6 +491,22 @@ func diagramOf(g *graph) *SystemDiagram {
 	return d
 }
 
+// facesInternet reports whether the diagram draws a line from the internet
+// to a resource by what the resource itself says: an internet-facing load
+// balancer, an enabled distribution, an API that is not private and has an
+// address to be called at.
+func facesInternet(f facts.Fact) bool {
+	switch f.Kind {
+	case "aws.elbv2.load_balancer":
+		return strAttr(f, "scheme") == "internet-facing"
+	case "aws.cloudfront.distribution":
+		return boolAttr(f, "enabled")
+	case "aws.apigateway.api":
+		return strAttr(f, "endpoint_type") != "PRIVATE" && (!boolAttr(f, "default_endpoint_disabled") || len(listAttr(f, "domains")) > 0)
+	}
+	return false
+}
+
 func shortKind(f facts.Fact) string {
 	switch f.Kind {
 	case "aws.elbv2.load_balancer":
@@ -456,6 +536,8 @@ func shortKind(f facts.Fact) string {
 		return "S3 bucket"
 	case "aws.dynamodb.table":
 		return "DynamoDB"
+	case "aws.wafv2.web_acl":
+		return "WAF web ACL"
 	case "aws.sqs.queue":
 		return "SQS queue"
 	case "aws.sns.topic":

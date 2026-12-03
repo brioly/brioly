@@ -287,6 +287,11 @@ func panelValues(m map[string]any) []PanelValue {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
+		// A fingerprint (facts.RefHash) says nothing to a reader: what it
+		// stands for is shown as a relation when it matched something.
+		if k == "endpoint_refs" || k == "table_refs" {
+			continue
+		}
 		if m[k] != nil {
 			out = append(out, panelValue(k, m[k]))
 		}
