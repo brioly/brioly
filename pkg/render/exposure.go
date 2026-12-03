@@ -157,11 +157,25 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 			}
 		}
 		sort.Strings(listeners)
+		// The same answer as architecture.md and the diagram give (g.behind);
+		// when nothing was found, what was not followed, never "nothing"
+		// for targets that are not read.
 		var behind []string
-		for _, w := range g.servicesBehind(lb.ID) {
-			behind = append(behind, displayName(w))
+		for _, t := range g.behind(lb.ID) {
+			name := displayName(t.fact)
+			if t.kubernetes {
+				name = strAttr(t.fact, "workload_kind") + " **" + name + "**"
+				if t.inferred {
+					name += " (inferred from the load balancer's tags and a manifest in a repository)"
+				}
+			}
+			behind = append(behind, name)
 		}
 		sort.Strings(behind)
+		sendsTo := strings.Join(behind, ", ")
+		if len(behind) == 0 {
+			sendsTo = g.notFollowed(lb)
+		}
 		// A web ACL can stand in front of an application load balancer only.
 		// "None" is said, and counted, only when the web ACLs of its account
 		// and region were read in full.
@@ -183,7 +197,7 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 			}
 		}
 		fmt.Fprintf(&reachText, "- Load balancer **%s** (%s), listening on %s%s, sends traffic to: %s — %s\n", displayName(lb), strAttr(lb, "type"),
-			orNone(listeners), waf, orNone(behind), evidence(lb))
+			orNone(listeners), waf, sendsTo, evidence(lb))
 		reach(lb, "Internet-facing load balancer")
 	}
 	for _, c := range g.kind("aws.eks.cluster") {
@@ -239,8 +253,20 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	}
 	for _, in := range g.kind("k8s.ingress") {
 		if live(in) {
+			// An Ingress whose rules name no host answers for every host
+			// name that reaches it.
+			serves, any := strings.Join(listAttr(in, "hosts"), ", "), false
+			for _, r := range listAttr(in, "routes") {
+				any = any || strings.HasPrefix(r, "*")
+			}
+			switch {
+			case serves == "":
+				serves = "any host name (its rules name none)"
+			case any:
+				serves += ", and any other host name (a rule names none)"
+			}
 			fmt.Fprintf(&reachText, "- Kubernetes Ingress **%s** (namespace %s) serves %s — %s\n", displayName(in), strAttr(in, "namespace"),
-				orNone(listAttr(in, "hosts")), evidence(in))
+				serves, evidence(in))
 			reach(in, "Ingress")
 		}
 	}
