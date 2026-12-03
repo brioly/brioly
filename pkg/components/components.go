@@ -305,7 +305,11 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 	// zone, below).
 	for _, f := range s.Facts {
 		switch f.Kind {
-		case "aws.cloudfront.distribution", "aws.apigateway.api":
+		case "aws.cloudfront.distribution":
+			// With the web ACL that stands in front of it.
+			c := add(f, RoleNetworkEdge)
+			c.Members = append(c.Members, ix.targets(f.ID, facts.EdgeUses, "aws.wafv2.web_acl")...)
+		case "aws.apigateway.api":
 			add(f, RoleNetworkEdge)
 		case "aws.route53.hosted_zone":
 			c := add(f, RoleNetworkEdge)
@@ -358,6 +362,10 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 			continue
 		}
 		c := add(f, RoleNetworkEdge)
+		// The web ACL that stands in front of it is part of the entry
+		// point. One web ACL can stand in front of several: it is a member
+		// of each.
+		c.Members = append(c.Members, ix.targets(f.ID, facts.EdgeUses, "aws.wafv2.web_acl")...)
 		addTGs := func(from string) {
 			for _, tg := range ix.targets(from, facts.EdgeRoutesTo, "aws.elbv2.target_group") {
 				if !claimedTG[tg] {
@@ -714,10 +722,19 @@ type Relation struct {
 }
 
 // Relations returns the depends_on, routes_to and runs_on relationships between
-// components, sorted.
+// components, sorted, and the exposes relationships a DNS record makes: the
+// zone it is in gives a name to what the record leads to.
 func Relations(s *facts.Snapshot) []Relation {
-	out, _ := relations(s)
+	out, _, _ := relations(s)
 	return out
+}
+
+// Through returns, for each exposes relation, the DNS records that make
+// it, by fact ID, sorted: the names under which the one component is
+// reached through the other.
+func Through(s *facts.Snapshot) map[Relation][]string {
+	_, _, through := relations(s)
+	return through
 }
 
 // InferredRelations returns the relations that rest on inference alone:
@@ -728,11 +745,18 @@ func Relations(s *facts.Snapshot) []Relation {
 // the value is passed on to a model. A relation that one observed edge
 // supports is not in the map.
 func InferredRelations(s *facts.Snapshot) map[Relation][]string {
-	_, inferred := relations(s)
+	_, inferred, _ := relations(s)
 	return inferred
 }
 
-func relations(s *facts.Snapshot) ([]Relation, map[Relation][]string) {
+func relations(s *facts.Snapshot) ([]Relation, map[Relation][]string, map[Relation][]string) {
+	record := map[string]bool{}
+	for _, f := range s.Facts {
+		if f.Kind == "cloudflare.dns_record" || f.Kind == "aws.route53.record" {
+			record[f.ID] = true
+		}
+	}
+	through := map[Relation][]string{}
 	owner := map[string]string{}
 	for _, c := range s.Components {
 		for _, m := range c.Members {
@@ -746,7 +770,10 @@ func relations(s *facts.Snapshot) ([]Relation, map[Relation][]string) {
 	producers := map[Relation]map[string]bool{}
 	var out []Relation
 	for _, e := range s.Edges {
-		if e.Type != facts.EdgeDependsOn && e.Type != facts.EdgeRoutesTo && e.Type != facts.EdgeRunsOn {
+		// Of exposes, only what a DNS record exposes: a load balancer that
+		// Kubernetes tagged with its cluster "exposes" the cluster, which
+		// says nothing about how a request travels.
+		if e.Type != facts.EdgeDependsOn && e.Type != facts.EdgeRoutesTo && e.Type != facts.EdgeRunsOn && !(e.Type == facts.EdgeExposes && record[e.From]) {
 			continue
 		}
 		from, to := owner[e.From], owner[e.To]
@@ -754,6 +781,9 @@ func relations(s *facts.Snapshot) ([]Relation, map[Relation][]string) {
 			continue
 		}
 		r := Relation{From: from, Type: e.Type, To: to}
+		if e.Type == facts.EdgeExposes {
+			through[r] = append(through[r], e.From)
+		}
 		if !seen[r] {
 			seen[r] = true
 			out = append(out, r)
@@ -791,7 +821,10 @@ func relations(s *facts.Snapshot) ([]Relation, map[Relation][]string) {
 		sort.Strings(list)
 		inferred[r] = list
 	}
-	return out, inferred
+	for r := range through {
+		through[r] = facts.SortedStrings(through[r])
+	}
+	return out, inferred, through
 }
 
 // expandRepositories adds what says how a member repository's code is built

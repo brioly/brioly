@@ -220,7 +220,7 @@ func writeCloudflare(b *strings.Builder, g *graph) {
 			for _, t := range sortedCountKeys(others) {
 				parts = append(parts, fmt.Sprintf("%s × %d", t, others[t]))
 			}
-			fmt.Fprintf(b, "\nOther record names: %s. Where MX and NS records point is in facts.json; the content of TXT and all other types is not kept.\n", strings.Join(parts, ", "))
+			fmt.Fprintf(b, "\nOther record names: %s. Where MX and NS records point is %s; the content of TXT and all other types is not kept.\n", strings.Join(parts, ", "), g.inFacts())
 		}
 		for _, lb := range g.targets(z.ID, facts.EdgeContains) {
 			if lb.Kind != "cloudflare.load_balancer" {
@@ -257,7 +257,7 @@ func writeCloudflare(b *strings.Builder, g *graph) {
 		for _, w := range workers {
 			fmt.Fprintf(b, "| %s | %s | %s | %s | %s |\n", mdEscape(displayName(w)), readList(w, "routes"), readList(w, "domains"), readList(w, "bindings"), evidence(w))
 		}
-		b.WriteString("\nRoutes are listed by host; a route for only some paths says so, and the paths are not kept. \"Bound to\" lists the type and name of each binding (KV, D1, R2, queues, other Workers). The names of variables and secrets are in facts.json; their values are never kept.\n\n")
+		b.WriteString("\nRoutes are listed by host; a route for only some paths says so, and the paths are not kept. \"Bound to\" lists the type and name of each binding (KV, D1, R2, queues, other Workers). The names of variables and secrets are " + g.inFacts() + "; their values are never kept.\n\n")
 	}
 	if len(projects) > 0 {
 		b.WriteString("### Pages projects\n\n| Project | Address | Custom domains | Production branch | Repository | Source |\n|---|---|---|---|---|---|\n")

@@ -120,7 +120,7 @@ func TestRunDescribesComponentsAndAssemblesTheGuide(t *testing.T) {
 		t.Errorf("job descriptions = %+v", out.JobDescriptions)
 	}
 	jd := out.JobDescriptions[0].Markdown
-	if !strings.HasPrefix(jd, "# Backend Engineer\n\n## About our stack") || !strings.HasSuffix(jd, "---\n\n## Remove before publishing\n\n- Owners are unknown.\n") {
+	if !strings.HasPrefix(jd, "# Backend Engineer\n\n## About our stack") || !strings.HasSuffix(jd, "---\n\n"+EditorNotesHeading+"\n\n- Owners are unknown.\n") {
 		t.Errorf("job description = %q", jd)
 	}
 	// Passages without a source are reported; editor notes, unknowns and
@@ -517,7 +517,7 @@ func TestGuideExplainsEveryInferringRule(t *testing.T) {
 	if found < 10 {
 		t.Errorf("found %d rule names in package components, want all of them", found)
 	}
-	if strings.Contains(componentPrompt(&facts.Snapshot{}, facts.Component{}, nil, nil, nil, nil), "inferred") {
+	if strings.Contains(componentPrompt(&facts.Snapshot{}, facts.Component{}, nil, nil, nil, links{}), "inferred") {
 		t.Error("a rule about writing inferred connections is in the task prompt; it belongs in guide.md")
 	}
 }

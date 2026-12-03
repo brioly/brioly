@@ -79,14 +79,14 @@ func TestExposureReview(t *testing.T) {
 		"| **High** | Database has a public address | legacy |",
 		"| Medium | Database storage is not encrypted | legacy |",
 		"| Medium | Kubernetes API server reachable from any address (requests still have to authenticate) | prod |",
-		"| Low | Security group open to the internet on a web port | web |",
+		"| Low | Security group open to the internet on a web port (443) | web |",
 		"| Low | Security group open to the internet on every port (not attached to anything) | old |",
 		"| Low | Internet-facing listener serves plain HTTP on port 80 without redirecting | front |",
 		"| Low | Database instance runs in one availability zone | legacy |",
 		"- Load balancer **front** (application), listening on HTTP 80, HTTPS 443, sends traffic to: no target group that was read",
 		"- API server of EKS cluster **prod**, from any address",
 		"| web | `tcp:22:0.0.0.0/0` | SSH (22) | front | High |",
-		"| main | aurora-postgresql | false | true | — |",
+		"| main | aurora-postgresql | no | yes | — |",
 		"## Not covered",
 	} {
 		if !strings.Contains(doc, want) {

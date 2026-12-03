@@ -28,11 +28,12 @@ import (
 
 	"github.com/brioly/brioly/pkg/components"
 	"github.com/brioly/brioly/pkg/facts"
+	"github.com/brioly/brioly/pkg/render"
 )
 
 // PromptVersion identifies the prompts and schemas below. Bump it whenever
 // they change so cached responses are not reused.
-const PromptVersion = "enrich-v3"
+const PromptVersion = "enrich-v4"
 
 // concurrency bounds parallel model calls.
 const concurrency = 4
@@ -194,6 +195,9 @@ type promptEdge struct {
 	From string `json:"from"`
 	Type string `json:"type"`
 	To   string `json:"to"`
+	// Through, of an exposes relation between components: the host names
+	// of the DNS records that make it.
+	Through []string `json:"through,omitempty"`
 	inference
 }
 
@@ -202,8 +206,15 @@ type relatedComponent struct {
 	Name     string `json:"name"`
 	Role     string `json:"role"`
 	Relation string `json:"relation"` // e.g. "this depends_on it", "it routes_to this"
+	// Through, of an exposes relation: the DNS records that make it. They
+	// are facts of the exposing component, given here so that the exposed
+	// one can say under which names it is reached, and cite them.
+	Through []promptFact `json:"through,omitempty"`
 	inference
 }
+
+// maxThrough bounds the records given for one exposes relation.
+const maxThrough = 10
 
 // edgeInference is how an edge was derived, for the model.
 func edgeInference(e facts.Edge) inference {
@@ -250,12 +261,13 @@ func Run(ctx context.Context, m Model, s *facts.Snapshot, opts Options) (*Output
 	}
 	relations := components.Relations(s)
 	inferred := components.InferredRelations(s)
+	link := links{inferred: inferred, through: components.Through(s), titles: render.ComponentTitles(s), byID: byID}
 
 	// 1. One call per component.
 	sections := make([]componentResponse, len(s.Components))
 	err := parallel(ctx, len(s.Components), func(ctx context.Context, i int) error {
 		c := s.Components[i]
-		raw, err := w.ask(ctx, "component:"+c.ID, Request{System: system, Prompt: componentPrompt(s, c, byID, notes[c.ID], relations, inferred), Schema: componentSchema()})
+		raw, err := w.ask(ctx, "component:"+c.ID, Request{System: system, Prompt: componentPrompt(s, c, byID, notes[c.ID], relations, link), Schema: componentSchema()})
 		if err != nil {
 			return fmt.Errorf("describe component %q: %w", c.Name, err)
 		}
@@ -283,7 +295,7 @@ func Run(ctx context.Context, m Model, s *facts.Snapshot, opts Options) (*Output
 	stack := stackJSON(s)
 	var ov overviewResponse
 	if !opts.NoOnboarding || (!opts.NoJobDescriptions && len(opts.JDRoles) == 0) {
-		raw, err := w.ask(ctx, "overview", Request{System: system, Prompt: overviewPrompt(s, relations, inferred, stack, unknowns, len(opts.JDRoles) == 0), Schema: overviewSchema()})
+		raw, err := w.ask(ctx, "overview", Request{System: system, Prompt: overviewPrompt(s, relations, link, stack, unknowns, len(opts.JDRoles) == 0), Schema: overviewSchema()})
 		if err != nil {
 			return nil, fmt.Errorf("write overview: %w", err)
 		}
@@ -307,7 +319,7 @@ func Run(ctx context.Context, m Model, s *facts.Snapshot, opts Options) (*Output
 	jds := make([]JobDescription, len(roles))
 	jdBodies := make([]string, len(roles))
 	err = parallel(ctx, len(roles), func(ctx context.Context, i int) error {
-		raw, err := w.ask(ctx, "jd:"+roles[i], Request{System: system, Prompt: jdPrompt(s, stack, unknowns, roles[i]), Schema: jdSchema()})
+		raw, err := w.ask(ctx, "jd:"+roles[i], Request{System: system, Prompt: jdPrompt(s, link, stack, unknowns, roles[i]), Schema: jdSchema()})
 		if err != nil {
 			return fmt.Errorf("write job description %q: %w", roles[i], err)
 		}
@@ -321,7 +333,7 @@ func Run(ctx context.Context, m Model, s *facts.Snapshot, opts Options) (*Output
 		// The title is the configured role, not the model's rendering of it.
 		md := "# " + roles[i] + "\n\n" + strings.TrimSpace(resp.Markdown) + "\n"
 		if n := strings.TrimSpace(resp.EditorNotes); n != "" {
-			md += "\n---\n\n" + n + "\n"
+			md += "\n---\n\n" + editorNotes(n, opts.Language) + "\n"
 		}
 		jds[i] = JobDescription{Role: roles[i], Markdown: md}
 		jdBodies[i] = resp.Markdown
@@ -333,10 +345,10 @@ func Run(ctx context.Context, m Model, s *facts.Snapshot, opts Options) (*Output
 
 	out := &Output{State: &w.next}
 	if !opts.NoOnboarding {
-		out.Onboarding = assemble(s, ov, sections, notes)
+		out.Onboarding = assemble(s, ov, sections, notes, link.titles, byID)
 		out.Uncited = append(out.Uncited, uncited("onboarding overview", ov.Overview)...)
 		for i, c := range s.Components {
-			out.Uncited = append(out.Uncited, uncited("onboarding, "+c.Name, sections[i].Section)...)
+			out.Uncited = append(out.Uncited, uncited("onboarding, "+link.titles[c.ID], sections[i].Section)...)
 		}
 	}
 	for i := range jds {
@@ -345,6 +357,62 @@ func Run(ctx context.Context, m Model, s *facts.Snapshot, opts Options) (*Output
 	sort.Slice(jds, func(i, j int) bool { return jds[i].Role < jds[j].Role })
 	out.JobDescriptions = jds
 	return out, nil
+}
+
+// EditorNotesHeading heads the part of a job description that is for the
+// person who edits it into a posting. The guide gives the model the same
+// words.
+const EditorNotesHeading = "## Editor notes: remove this section before publishing"
+
+// editorNotes are a model's notes under their heading. In English the
+// heading is this one whatever the model wrote, so that every job
+// description has the same; in another language the model's translation of
+// it is kept, and this one stands in when the model wrote none.
+func editorNotes(md, language string) string {
+	lines := strings.Split(md, "\n")
+	heading := ""
+	for len(lines) > 0 && (strings.TrimSpace(lines[0]) == "" || strings.HasPrefix(strings.TrimSpace(lines[0]), "#")) {
+		if h := strings.TrimSpace(lines[0]); h != "" && heading == "" {
+			heading = "## " + strings.TrimSpace(strings.TrimLeft(h, "#"))
+		}
+		lines = lines[1:]
+	}
+	if heading == "" || strings.EqualFold(strings.TrimSpace(language), "english") || strings.TrimSpace(language) == "" {
+		heading = EditorNotesHeading
+	}
+	return heading + "\n\n" + strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// links is what the prompts say of the connections between components and
+// of the components' names.
+type links struct {
+	inferred map[components.Relation][]string
+	through  map[components.Relation][]string // exposes relation -> DNS record fact IDs
+	// titles are the names shown for components: two of one name are told
+	// apart (render.ComponentTitles).
+	titles map[string]string
+	byID   map[string]facts.Fact
+}
+
+// records are the DNS records that make an exposes relation, as facts.
+func (l links) records(r components.Relation) []promptFact {
+	var out []promptFact
+	for i, id := range l.through[r] {
+		if i == maxThrough {
+			break
+		}
+		out = append(out, toPromptFact(l.byID[id]))
+	}
+	return out
+}
+
+// hosts are their host names.
+func (l links) hosts(r components.Relation) []string {
+	var out []string
+	for _, f := range l.records(r) {
+		out = append(out, f.Name)
+	}
+	return out
 }
 
 // parallel runs fn for 0..n-1 with bounded concurrency and returns the
@@ -511,15 +579,28 @@ func isWorkloadRole(r string) bool {
 	return false
 }
 
+// roleOrder is the order of the components in the onboarding guide: the
+// way a request travels (entry points, the services behind them, what the
+// services pass work to and keep data in), then what it all runs on, then
+// code that is linked to nothing that runs.
 var roleOrder = map[string]int{
 	components.RoleNetworkEdge: 0, "frontend": 1, "backend_api": 2, "worker": 3, "scheduled_job": 4,
-	components.RoleWorkload: 5, components.RoleDataStore: 6, components.RolePlatform: 7, components.RoleCodeOnly: 8,
+	components.RoleWorkload: 5, components.RoleMessaging: 6, components.RoleDataStore: 7, components.RolePlatform: 8, components.RoleCodeOnly: 9,
+}
+
+// edgeOrder orders entry points among themselves, outermost first: the
+// names, what serves content at the edge, what takes a request in.
+var edgeOrder = map[string]int{
+	"cloudflare.zone": 0, "aws.route53.hosted_zone": 0,
+	"aws.cloudfront.distribution": 1, "cloudflare.worker": 1, "cloudflare.pages_project": 1, "vercel.project": 1,
+	"cloudflare.tunnel": 2, "cloudflare.load_balancer": 2, "aws.apigateway.api": 2,
+	"aws.elbv2.load_balancer": 3, "k8s.ingress": 3,
 }
 
 // assemble builds the onboarding guide from the overview and the component
 // sections. Notes written by people are shown as they are, apart from the
 // generated text.
-func assemble(s *facts.Snapshot, ov overviewResponse, sections []componentResponse, notes map[string][]facts.Annotation) string {
+func assemble(s *facts.Snapshot, ov overviewResponse, sections []componentResponse, notes map[string][]facts.Annotation, titles map[string]string, byID map[string]facts.Fact) string {
 	order := make([]int, len(s.Components))
 	for i := range order {
 		order[i] = i
@@ -528,13 +609,22 @@ func assemble(s *facts.Snapshot, ov overviewResponse, sections []componentRespon
 		if r, ok := roleOrder[s.Components[i].Role]; ok {
 			return r
 		}
-		return 7
+		return roleOrder[components.RolePlatform]
+	}
+	edge := func(i int) int {
+		if r, ok := edgeOrder[byID[s.Components[i].Anchor].Kind]; ok && s.Components[i].Role == components.RoleNetworkEdge {
+			return r
+		}
+		return len(edgeOrder)
 	}
 	sort.SliceStable(order, func(a, b int) bool {
 		if rank(order[a]) != rank(order[b]) {
 			return rank(order[a]) < rank(order[b])
 		}
-		return s.Components[order[a]].Name < s.Components[order[b]].Name
+		if edge(order[a]) != edge(order[b]) {
+			return edge(order[a]) < edge(order[b])
+		}
+		return titles[s.Components[order[a]].ID] < titles[s.Components[order[b]].ID]
 	})
 
 	var b strings.Builder
@@ -544,7 +634,7 @@ func assemble(s *facts.Snapshot, ov overviewResponse, sections []componentRespon
 	}
 	for _, i := range order {
 		c := s.Components[i]
-		fmt.Fprintf(&b, "### %s\n\n%s\n\n", c.Name, strings.TrimSpace(sections[i].Section))
+		fmt.Fprintf(&b, "### %s\n\n%s\n\n", titles[c.ID], strings.TrimSpace(sections[i].Section))
 		if ns := notes[c.ID]; len(ns) > 0 {
 			fmt.Fprintf(&b, "> **%s**\n", strings.TrimSpace(ov.NotesHeading))
 			for _, n := range ns {
@@ -567,7 +657,8 @@ func toPromptFact(f facts.Fact) promptFact {
 	return promptFact{ID: f.ID, Kind: f.Kind, Name: f.Name, Attributes: f.Attributes, Labels: f.Labels}
 }
 
-func componentPrompt(s *facts.Snapshot, c facts.Component, byID map[string]facts.Fact, notes []facts.Annotation, relations []components.Relation, inferred map[components.Relation][]string) string {
+func componentPrompt(s *facts.Snapshot, c facts.Component, byID map[string]facts.Fact, notes []facts.Annotation, relations []components.Relation, link links) string {
+	inferred := link.inferred
 	member := map[string]bool{}
 	in := struct {
 		Component struct {
@@ -578,7 +669,7 @@ func componentPrompt(s *facts.Snapshot, c facts.Component, byID map[string]facts
 		Related []relatedComponent `json:"related_components,omitempty"`
 		Notes   []promptNote       `json:"team_notes,omitempty"`
 	}{}
-	in.Component.ID, in.Component.Name, in.Component.Role, in.Component.Owner = c.ID, c.Name, c.Role, c.Owner
+	in.Component.ID, in.Component.Name, in.Component.Role, in.Component.Owner = c.ID, link.titles[c.ID], c.Role, c.Owner
 	for _, m := range c.Members {
 		member[m] = true
 		in.Facts = append(in.Facts, toPromptFact(byID[m]))
@@ -604,10 +695,11 @@ func componentPrompt(s *facts.Snapshot, c facts.Component, byID map[string]facts
 		switch c.ID {
 		case r.From:
 			o := names[r.To]
-			in.Related = append(in.Related, relatedComponent{ID: o.ID, Name: o.Name, Role: ruleRole(o), Relation: "this component " + r.Type + " it", inference: relationInference(inferred, r)})
+			// Its own records are among its facts already.
+			in.Related = append(in.Related, relatedComponent{ID: o.ID, Name: link.titles[o.ID], Role: ruleRole(o), Relation: "this component " + r.Type + " it", inference: relationInference(inferred, r)})
 		case r.To:
 			o := names[r.From]
-			in.Related = append(in.Related, relatedComponent{ID: o.ID, Name: o.Name, Role: ruleRole(o), Relation: "it " + r.Type + " this component", inference: relationInference(inferred, r)})
+			in.Related = append(in.Related, relatedComponent{ID: o.ID, Name: link.titles[o.ID], Role: ruleRole(o), Relation: "it " + r.Type + " this component", Through: link.records(r), inference: relationInference(inferred, r)})
 		}
 	}
 	for _, n := range notes {
@@ -685,19 +777,19 @@ type promptComponent struct {
 	Unknowns []string `json:"unknowns,omitempty"`
 }
 
-func componentsJSON(s *facts.Snapshot, unknowns map[string][]string) string {
+func componentsJSON(s *facts.Snapshot, titles map[string]string, unknowns map[string][]string) string {
 	list := make([]promptComponent, 0, len(s.Components))
 	for _, c := range s.Components {
-		list = append(list, promptComponent{ID: c.ID, Name: c.Name, Role: c.Role, Owner: c.Owner, Summary: c.Summary, Unknowns: unknowns[c.ID]})
+		list = append(list, promptComponent{ID: c.ID, Name: titles[c.ID], Role: c.Role, Owner: c.Owner, Summary: c.Summary, Unknowns: unknowns[c.ID]})
 	}
 	raw, _ := json.Marshal(list)
 	return string(raw)
 }
 
-func overviewPrompt(s *facts.Snapshot, relations []components.Relation, inferred map[components.Relation][]string, stack string, unknowns map[string][]string, suggestRoles bool) string {
+func overviewPrompt(s *facts.Snapshot, relations []components.Relation, link links, stack string, unknowns map[string][]string, suggestRoles bool) string {
 	rels := make([]promptEdge, 0, len(relations))
 	for _, r := range relations {
-		rels = append(rels, promptEdge{From: r.From, Type: r.Type, To: r.To, inference: relationInference(inferred, r)})
+		rels = append(rels, promptEdge{From: r.From, Type: r.Type, To: r.To, Through: link.hosts(r), inference: relationInference(link.inferred, r)})
 	}
 	relJSON, _ := json.Marshal(rels)
 	var incomplete []string
@@ -709,13 +801,13 @@ func overviewPrompt(s *facts.Snapshot, relations []components.Relation, inferred
 	}
 	incJSON, _ := json.Marshal(incomplete)
 	var b strings.Builder
-	b.WriteString("COMPONENTS:\n" + componentsJSON(s, unknowns) + "\n\nRELATIONS (by component id):\n" + string(relJSON) +
+	b.WriteString("COMPONENTS:\n" + componentsJSON(s, link.titles, unknowns) + "\n\nRELATIONS (by component id):\n" + string(relJSON) +
 		"\n\nNETWORK (VPCs and the components placed in them):\n" + networkJSON(s) +
 		"\n\nSTACK:\n" + stack + "\n\nINCOMPLETE SCAN:\n" + string(incJSON) + `
 
 Task: write the frame of an onboarding guide for a newly hired engineer. The guide gives the big picture; exact configuration is in architecture.md and tech-stack.md, which you may point to by name. Each component gets its own short paragraph elsewhere; do not repeat those.
 - "title": a short document title.
-- "overview_markdown": what the system is made of, how a request travels through it (entry points to services to data stores), where the pieces sit in the network, and how code gets built and shipped, in a few short paragraphs. Stay at the level a new engineer needs on day one: leave out resource IDs, CIDRs, node ports and instance sizes. Cite component IDs, VPC IDs and stack fact IDs as [[id]].
+- "overview_markdown": what the system is made of, how a request travels through it (the public host names it is reached under, when RELATIONS has them, then entry points to services to data stores), where the pieces sit in the network, and how code gets built and shipped, in a few short paragraphs. Stay at the level a new engineer needs on day one: leave out resource IDs, CIDRs, node ports and instance sizes. Cite component IDs, VPC IDs and stack fact IDs as [[id]].
 - "components_heading", "notes_heading", "gaps_heading": short headings for the components part, for notes written by the team, and for the final part.
 - "gaps_markdown": what these facts could not tell a new engineer, as one list of questions to ask the team: merge the components' "unknowns" (group the ones that repeat, such as missing owners), then add conventions, local setup and anything from the incomplete scan. Statements of what is unknown need no citation.`)
 	if suggestRoles {
@@ -726,13 +818,13 @@ Task: write the frame of an onboarding guide for a newly hired engineer. The gui
 	return b.String()
 }
 
-func jdPrompt(s *facts.Snapshot, stack string, unknowns map[string][]string, role string) string {
-	return "COMPONENTS:\n" + componentsJSON(s, unknowns) + "\n\nSTACK:\n" + stack + `
+func jdPrompt(s *facts.Snapshot, link links, stack string, unknowns map[string][]string, role string) string {
+	return "COMPONENTS:\n" + componentsJSON(s, link.titles, unknowns) + "\n\nSTACK:\n" + stack + `
 
 Task: write job description SOURCE TEXT in Markdown for the role "` + role + `".
 Return two fields.
 "markdown" is raw material a CTO will edit into a posting, not a finished posting. Do not write a title: it is added for you. Every paragraph and every list item must cite at least one ID; if nothing above supports a statement, leave it out. Include: a short "About our stack" section; "What you will work on", tied to the components; "Technologies you will use", only technologies present above; and "Nice to have". Do not write salary, benefits, location, company culture or legal text: the CTO adds those. Do not name internal hostnames, account IDs, ARNs or security details in the prose, because a job description is published; cite with [[id]] markers only, which are removed before publishing.
-"editor_notes_markdown" is for the CTO only: a heading that says to remove this part before publishing, then a short list of what could not be determined and should be checked before posting. It needs no citations.`
+"editor_notes_markdown" is for the CTO only: the heading the writing guide gives for editor notes, then a short list of what could not be determined and should be checked before posting. It needs no citations.`
 }
 
 // guide is the standing writing guide (guide.md): the decisions about how

@@ -103,7 +103,7 @@ func writeAWSEdge(b *strings.Builder, g *graph) {
 				for _, t := range sortedCountKeys(others) {
 					parts = append(parts, fmt.Sprintf("%s × %d", t, others[t]))
 				}
-				fmt.Fprintf(b, "\nOther record names: %s. Where MX and NS records point is in facts.json; the content of TXT and all other types is not kept.\n", strings.Join(parts, ", "))
+				fmt.Fprintf(b, "\nOther record names: %s. Where MX and NS records point is %s; the content of TXT and all other types is not kept.\n", strings.Join(parts, ", "), g.inFacts())
 			}
 			b.WriteString("\n")
 		}
