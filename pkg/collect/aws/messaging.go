@@ -18,9 +18,13 @@ import (
 // ---- SQS ----
 
 // queueAttributes are the only attributes asked for. The queue's policy,
-// its message counts and its timestamps are never requested.
+// its message counts and its timestamps are never requested. Neither is
+// FifoQueue: SQS refuses the whole request (InvalidAttributeName) when that
+// one is asked of a standard queue, so whether a queue is FIFO is read from
+// its name, which SQS requires to end in ".fifo" for a FIFO queue and for
+// no other.
 var queueAttributes = []sqstypes.QueueAttributeName{
-	sqstypes.QueueAttributeNameQueueArn, sqstypes.QueueAttributeNameFifoQueue, sqstypes.QueueAttributeNameRedrivePolicy,
+	sqstypes.QueueAttributeNameQueueArn, sqstypes.QueueAttributeNameRedrivePolicy,
 	sqstypes.QueueAttributeNameKmsMasterKeyId, sqstypes.QueueAttributeNameSqsManagedSseEnabled,
 	sqstypes.QueueAttributeNameVisibilityTimeout, sqstypes.QueueAttributeNameMessageRetentionPeriod,
 }
@@ -75,7 +79,7 @@ func (s *scan) collectSQS() {
 			arn = a["QueueArn"]
 		}
 		f := s.fact(arn, "aws.sqs.queue", name)
-		f.Attributes["fifo"] = a["FifoQueue"] == "true"
+		f.Attributes["fifo"] = strings.HasSuffix(name, ".fifo")
 		switch {
 		case a["KmsMasterKeyId"] != "":
 			f.Attributes["encryption"] = "kms"
