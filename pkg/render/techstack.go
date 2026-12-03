@@ -173,7 +173,7 @@ func cloudSummary(g *graph) string {
 	// What Vercel projects are built with, as each project is configured.
 	frameworks, nodes := map[string]bool{}, map[string]bool{}
 	for _, f := range g.kind("vercel.project") {
-		frameworks[strAttr(f, "framework")] = true
+		frameworks[vercelFramework(f)] = true
 		nodes[strAttr(f, "node_version")] = true
 	}
 	said := len(engines)+len(runtimes)+len(caches) > 0

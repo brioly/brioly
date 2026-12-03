@@ -71,7 +71,7 @@ func TestGenerateReadsVercel(t *testing.T) {
 		t.Errorf("no note that the address was replaced: %s", stderr.String())
 	}
 	arch := read("architecture.md")
-	for _, want := range []string{"## Vercel", "### Team acme", "| web | nextjs | 22.x | `www.example.com` |", "Vercel Authentication for every address except the production domains"} {
+	for _, want := range []string{"## Vercel", "### Team acme", "| web | Next.js | 22.x | `www.example.com` |", "Vercel Authentication for every address except the production domains"} {
 		if !strings.Contains(arch, want) {
 			t.Errorf("architecture.md lacks %q:\n%s", want, arch)
 		}
@@ -98,7 +98,7 @@ func TestGenerateReadsVercel(t *testing.T) {
 		t.Errorf("stderr: %s", stderr.String())
 	}
 	arch = read("architecture.md")
-	if !strings.Contains(arch, "| web (not read in this scan) | nextjs |") || !strings.Contains(arch, "## Not read") {
+	if !strings.Contains(arch, "| web (not read in this scan) | Next.js |") || !strings.Contains(arch, "## Not read") {
 		t.Errorf("architecture.md after the token stopped working:\n%s", arch)
 	}
 	if all := everything(stdout.String() + stderr.String()); strings.Contains(all, token) || strings.Contains(all, value) {

@@ -164,7 +164,7 @@ func writeVercel(b *strings.Builder, g *graph) {
 		b.WriteString("| Project | Framework | Node.js | Domains | Repository | Deployment protection | Source |\n|---|---|---|---|---|---|---|\n")
 		var notes []string
 		for _, p := range projects {
-			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(p)), dash(strAttr(p, "framework")), dash(strAttr(p, "node_version")),
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(p)), dash(vercelFramework(p)), dash(strAttr(p, "node_version")),
 				readList(p, "domains"), mdEscape(builtFrom(p)), mdEscape(protectionOf(p).text()), evidence(p))
 			var more []string
 			if r := listAttr(p, "redirects"); len(r) > 0 {
@@ -282,4 +282,28 @@ func vercelLinks(g *graph, drawn map[string]bool) []diagramLink {
 		}
 	}
 	return links
+}
+
+// vercelFrameworks are the frameworks Vercel names by an identifier, as
+// each is written: the documents say "Next.js" where a repository's own
+// framework is "Flask", not "nextjs". An identifier that is not here is
+// shown as Vercel gives it.
+var vercelFrameworks = map[string]string{
+	"nextjs": "Next.js", "nuxtjs": "Nuxt", "remix": "Remix", "react-router": "React Router",
+	"astro": "Astro", "gatsby": "Gatsby", "sveltekit": "SvelteKit", "sveltekit-1": "SvelteKit",
+	"svelte": "Svelte", "vue": "Vue", "angular": "Angular", "vite": "Vite",
+	"create-react-app": "Create React App", "solidstart": "SolidStart", "solidstart-1": "SolidStart",
+	"tanstack-start": "TanStack Start", "docusaurus": "Docusaurus", "docusaurus-2": "Docusaurus",
+	"vitepress": "VitePress", "hugo": "Hugo", "jekyll": "Jekyll", "eleventy": "Eleventy",
+	"nitro": "Nitro", "hono": "Hono", "express": "Express", "nestjs": "NestJS", "fastify": "Fastify",
+	"fastapi": "FastAPI", "flask": "Flask", "django": "Django", "storybook": "Storybook",
+}
+
+// vercelFramework is a project's framework as a reader is told of it.
+func vercelFramework(p facts.Fact) string {
+	id := strAttr(p, "framework")
+	if name, ok := vercelFrameworks[id]; ok {
+		return name
+	}
+	return id
 }

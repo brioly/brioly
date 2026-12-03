@@ -233,7 +233,7 @@ func TestDocuments(t *testing.T) {
 		"## Vercel\n\nProjects hosted on Vercel",
 		"### Team acme\n\n- Acme Inc — `teams/acme`",
 		"### Team acme-labs",
-		"| web | nextjs | 22.x | `example.com`, `web-acme.vercel.app`, `www.example.com` | `acme/web` (github), production branch `main` | Vercel Authentication for preview addresses and the generated addresses of deployments, not the production domains; off: password protection, Trusted IPs, Passport | `projects/web` |",
+		"| web | Next.js | 22.x | `example.com`, `web-acme.vercel.app`, `www.example.com` | `acme/web` (github), production branch `main` | Vercel Authentication for preview addresses and the generated addresses of deployments, not the production domains; off: password protection, Trusted IPs, Passport | `projects/web` |",
 		// What the API did not report is said, and is not called off.
 		"| docs | docusaurus-2 | 20.x | `docs-acme.vercel.app`, `docs.example.com` | `acme/platform` (github), production branch `main`, directory `apps/docs` | off: Vercel Authentication, password protection; not reported by the API: Trusted IPs, Passport | `projects/docs` |",
 		"| playground | vite | 22.x | `playground-acme-labs.vercel.app` | — | off: Vercel Authentication, password protection, Trusted IPs, Passport | `projects/playground` |",
@@ -315,7 +315,7 @@ func TestDocuments(t *testing.T) {
 	}
 
 	diagram := docs[render.DiagramFile]
-	for _, want := range []string{`["Vercel"]`, "web<br/><small>Vercel nextjs</small>", "admin<br/><small>Vercel</small>"} {
+	for _, want := range []string{`["Vercel"]`, "web<br/><small>Vercel Next.js</small>", "admin<br/><small>Vercel</small>"} {
 		if !strings.Contains(diagram, want) {
 			t.Errorf("the diagram lacks %q:\n%s", want, diagram)
 		}
@@ -390,7 +390,7 @@ func TestDocumentsSayWhatWasNotRead(t *testing.T) {
 // ID, and the documents say the team itself was not read.
 func TestDocumentsWhenTheTeamsAreRefused(t *testing.T) {
 	arch := documents(t, company(t, &fake{teamToken: true}))[render.ArchitectureFile]
-	if !strings.Contains(arch, "### Team `"+teamAcme+"` (the team itself was not read)") || !strings.Contains(arch, "| web | nextjs |") {
+	if !strings.Contains(arch, "### Team `"+teamAcme+"` (the team itself was not read)") || !strings.Contains(arch, "| web | Next.js |") {
 		t.Errorf("architecture.md:\n%s", arch[strings.Index(arch, "## Vercel"):])
 	}
 }
@@ -512,7 +512,7 @@ func TestDiagramLayouts(t *testing.T) {
 		if b.Type == "area" && b.Name == "Vercel" {
 			area = b.ID
 		}
-		if b.Type == "node" && b.Name == "web" && b.Kind == "Vercel nextjs" {
+		if b.Type == "node" && b.Name == "web" && b.Kind == "Vercel Next.js" {
 			box = b.ID
 		}
 	}
@@ -545,7 +545,7 @@ func TestDiagramLayouts(t *testing.T) {
 			}
 		}
 	}
-	if !strings.Contains(string(exposure), `"Vercel nextjs"`) {
+	if !strings.Contains(string(exposure), `"Vercel Next.js"`) {
 		t.Error("the exposure view does not draw the projects")
 	}
 	if a, _ := json.Marshal(d.Layout("system", nil, nil)); string(a) != string(raw) {

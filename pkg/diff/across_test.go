@@ -284,10 +284,10 @@ func TestAMemberIsNamed(t *testing.T) {
 	}
 	r := Compare(one("aws:fn"), one("aws:fn", "aws:q"))
 	e, ok := find(r, MembershipChanged, facts.ComponentID("aws:fn"))
-	if !ok || len(e.Changes) != 1 || e.Changes[0].After != "aws:q" || e.Changes[0].AfterName != "jobs (aws.sqs.queue)" {
+	if !ok || len(e.Changes) != 1 || e.Changes[0].After != "aws:q" || e.Changes[0].AfterName != "jobs (queue)" {
 		t.Fatalf("membership change: %+v", r.Events)
 	}
-	if out := Format(r, false); !strings.Contains(out, "member: `—` → `jobs (aws.sqs.queue)`") {
+	if out := Format(r, false); !strings.Contains(out, "member: `—` → `jobs (queue)`") {
 		t.Errorf("the report identifies the member instead of naming it:\n%s", out)
 	}
 }
