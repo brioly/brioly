@@ -57,8 +57,13 @@ func TechStack(g *graph) string {
 		if wfs := byKind["code.ci_workflow"]; len(wfs) > 0 {
 			b.WriteString("### CI/CD\n\n")
 			for _, w := range wfs {
-				fmt.Fprintf(&b, "- **%s** on %s → deploys to: %s — %s\n", w.Name, when(w),
-					orNone(listAttr(w, "deploy_targets")), evidence(w))
+				// Deploy steps are recognised from a table of known actions
+				// and commands: none recognised is not "deploys nothing".
+				deploys := "deploys to: " + strings.Join(listAttr(w, "deploy_targets"), ", ")
+				if len(listAttr(w, "deploy_targets")) == 0 {
+					deploys = "no deploy step that brioly recognises"
+				}
+				fmt.Fprintf(&b, "- **%s** on %s → %s — %s\n", w.Name, when(w), deploys, evidence(w))
 				writeWorkflowDetail(&b, g, w)
 			}
 			b.WriteString("\n")

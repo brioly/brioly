@@ -83,7 +83,7 @@ func TestExposureReview(t *testing.T) {
 		"| Low | Security group open to the internet on every port (not attached to anything) | old |",
 		"| Low | Internet-facing listener serves plain HTTP on port 80 without redirecting | front |",
 		"| Low | Database instance runs in one availability zone | legacy |",
-		"- Load balancer **front** (application), listening on HTTP 80, HTTPS 443, sends traffic to: nothing",
+		"- Load balancer **front** (application), listening on HTTP 80, HTTPS 443, sends traffic to: no target group that was read",
 		"- API server of EKS cluster **prod**, from any address",
 		"| web | `tcp:22:0.0.0.0/0` | SSH (22) | front | High |",
 		"| main | aurora-postgresql | false | true | — |",

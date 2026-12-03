@@ -269,37 +269,47 @@ func forwardTargets(actions []elbtypes.Action) []string {
 // ruleConditions flattens every kind of listener rule condition into sorted
 // "field=value" strings. Dropping a kind would make a conditional rule look
 // unconditional.
+// ruleConditions writes when a rule applies: one entry for each condition.
+// A rule's conditions all have to hold (AND); the values of one condition
+// are alternatives (OR), so they stay together in its entry, joined with
+// " OR ". A regular expression is written with a leading "~".
 func ruleConditions(conds []elbtypes.RuleCondition) []string {
 	var out []string
-	add := func(field string, values ...string) {
-		for _, v := range values {
-			out = append(out, field+"="+v)
-		}
-	}
 	for _, c := range conds {
 		field := aws.ToString(c.Field)
-		add(field, c.Values...)
-		add(field+"~", c.RegexValues...)
-		if c.HostHeaderConfig != nil {
-			add(field, c.HostHeaderConfig.Values...)
+		values := append([]string{}, c.Values...)
+		regex := append([]string{}, c.RegexValues...)
+		if h := c.HostHeaderConfig; h != nil {
+			values, regex = append(values, h.Values...), append(regex, h.RegexValues...)
 		}
-		if c.PathPatternConfig != nil {
-			add(field, c.PathPatternConfig.Values...)
+		if p := c.PathPatternConfig; p != nil {
+			values, regex = append(values, p.Values...), append(regex, p.RegexValues...)
 		}
 		if h := c.HttpHeaderConfig; h != nil {
-			add(field+":"+aws.ToString(h.HttpHeaderName), h.Values...)
+			field += ":" + aws.ToString(h.HttpHeaderName)
+			values, regex = append(values, h.Values...), append(regex, h.RegexValues...)
 		}
 		if m := c.HttpRequestMethodConfig; m != nil {
-			add(field, m.Values...)
+			values = append(values, m.Values...)
 		}
 		if ip := c.SourceIpConfig; ip != nil {
-			add(field, ip.Values...)
+			values = append(values, ip.Values...)
 		}
 		if q := c.QueryStringConfig; q != nil {
 			for _, kv := range q.Values {
-				add(field, aws.ToString(kv.Key)+"="+aws.ToString(kv.Value))
+				if k := aws.ToString(kv.Key); k != "" {
+					values = append(values, k+"="+aws.ToString(kv.Value))
+				} else {
+					values = append(values, aws.ToString(kv.Value))
+				}
 			}
 		}
+		for _, r := range regex {
+			if r != "" {
+				values = append(values, "~"+r)
+			}
+		}
+		out = append(out, field+"="+strings.Join(facts.SortedStrings(values), " OR "))
 	}
 	return facts.SortedStrings(out)
 }

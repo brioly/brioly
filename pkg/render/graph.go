@@ -116,31 +116,104 @@ func (g *graph) vpcOf(id string) (facts.Fact, bool) {
 }
 
 // servicesBehind follows listener/rule -> target group -> workload edges
-// from a load balancer and returns the workloads it sends traffic to.
+// and returns the facts registered as targets.
 func (g *graph) servicesBehind(lbID string) []facts.Fact {
 	seen := map[string]bool{}
 	var out []facts.Fact
-	var visitTG func(tgID string)
-	visitTG = func(tgID string) {
-		for _, w := range g.targets(tgID, facts.EdgeRoutesTo) {
+	for _, tg := range g.targetGroups(lbID) {
+		for _, w := range g.targets(tg.ID, facts.EdgeRoutesTo) {
 			if !seen[w.ID] {
 				seen[w.ID] = true
 				out = append(out, w)
 			}
 		}
 	}
-	for _, l := range g.targets(lbID, facts.EdgeContains) {
-		for _, tg := range g.targets(l.ID, facts.EdgeRoutesTo) {
-			visitTG(tg.ID)
-		}
-		for _, r := range g.targets(l.ID, facts.EdgeContains) {
-			for _, tg := range g.targets(r.ID, facts.EdgeRoutesTo) {
-				visitTG(tg.ID)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// targetGroups returns the target groups a load balancer's listeners and
+// their rules forward to.
+func (g *graph) targetGroups(lbID string) []facts.Fact {
+	seen := map[string]bool{}
+	var out []facts.Fact
+	add := func(from string) {
+		for _, tg := range g.targets(from, facts.EdgeRoutesTo) {
+			if !seen[tg.ID] {
+				seen[tg.ID] = true
+				out = append(out, tg)
 			}
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	for _, l := range g.targets(lbID, facts.EdgeContains) {
+		add(l.ID)
+		for _, r := range g.targets(l.ID, facts.EdgeContains) {
+			add(r.ID)
+		}
+	}
 	return out
+}
+
+// behindLB is one thing a load balancer sends traffic to.
+type behindLB struct {
+	fact facts.Fact
+	// kubernetes: a workload found through the Ingress or Service the load
+	// balancer was created for, not a registered target.
+	kubernetes bool
+	// inferred: that path rests on the load balancer's tags and a manifest
+	// in a repository, not on what a cluster reported.
+	inferred bool
+}
+
+// behind is the one answer to "what does this load balancer send traffic
+// to", for every document and the diagram: the workloads behind the
+// Kubernetes Ingress or Service it serves, then the registered targets
+// that were read (instances, Auto Scaling groups, ECS services).
+//
+// An empty answer does not mean the load balancer leads nowhere: the
+// targets of a group may be of a type that is not read (pod addresses, a
+// function). notFollowed says which it is.
+func (g *graph) behind(lbID string) []behindLB {
+	var out []behindLB
+	_, ws := g.manifestsBehind(lbID)
+	for _, w := range ws {
+		out = append(out, behindLB{fact: w, kubernetes: true, inferred: !g.observedPath(lbID, w.ID)})
+	}
+	for _, w := range g.servicesBehind(lbID) {
+		out = append(out, behindLB{fact: w})
+	}
+	return out
+}
+
+// notFollowed says, for a load balancer behind which nothing was found, why
+// that is: in words that do not claim more than was read.
+func (g *graph) notFollowed(lb facts.Fact) string {
+	tgs := g.targetGroups(lb.ID)
+	if len(tgs) == 0 {
+		return "no target group that was read"
+	}
+	types := map[string]bool{}
+	for _, tg := range tgs {
+		if incomplete(g.snap, tg) {
+			return "targets that were not read"
+		}
+		types[strAttr(tg, "target_type")] = true
+	}
+	var what []string
+	for _, t := range []struct{ typ, text string }{{"ip", "IP addresses"}, {"lambda", "a Lambda function"}, {"alb", "another load balancer"}} {
+		if types[t.typ] {
+			what = append(what, t.text)
+			delete(types, t.typ)
+		}
+	}
+	delete(types, "instance")
+	switch {
+	case len(what) > 0:
+		return "targets that are not read one by one (" + strings.Join(what, ", ") + ")"
+	case len(types) > 0:
+		return "no target that was read" // a type this version does not know
+	}
+	return "nothing: no instance is registered"
 }
 
 // eksOf returns the EKS cluster that a cluster read through its API server

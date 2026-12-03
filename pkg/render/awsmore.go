@@ -385,8 +385,17 @@ func moreExposure(g *graph, rawByID map[string]facts.Fact, add func(level, what 
 			continue
 		}
 		hosts := append(listAttr(d, "aliases"), strAttr(d, "domain_name"))
+		// Origins are linked by host name to what was read. One that matches
+		// nothing read is still an origin: it is named, not called nothing.
+		from := strings.Join(leadsTo(g, d, facts.EdgeRoutesTo), ", ")
+		if from == "" {
+			from = "origins that are not among what was read"
+			if origins := listAttr(d, "origins"); len(origins) > 0 {
+				from += " (" + codeList(origins) + ")"
+			}
+		}
 		fmt.Fprintf(&r, "- CloudFront distribution **%s** serves %s from: %s — %s\n", displayName(d), codeList(hosts),
-			orNone(leadsTo(g, d, facts.EdgeRoutesTo)), evidence(d))
+			from, evidence(d))
 		reach(d, "CloudFront distribution")
 		if contains(listAttr(rawByID[d.ID], "viewer_protocol_policies"), "allow-all") {
 			add(levelLow, "CloudFront distribution serves plain HTTP without redirecting", d)

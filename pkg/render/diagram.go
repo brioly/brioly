@@ -391,17 +391,24 @@ func diagramOf(g *graph) *SystemDiagram {
 		}
 		// Solid when the cluster itself reports the path; dotted when it is
 		// inferred from the Service tag and a manifest in a repository.
-		_, ws := g.manifestsBehind(lb.ID)
+		behind := g.behind(lb.ID)
 		through := map[string]bool{} // clusters this load balancer's workloads are drawn in
-		for _, w := range ws {
-			arrow := "-.->"
-			if g.observedPath(lb.ID, w.ID) {
-				arrow = "-->"
+		for _, t := range behind {
+			if !t.kubernetes {
+				continue
 			}
-			links = append(links, link{nodeID(lb.ID), arrow, nodeID(w.ID)})
-			through[inCluster[w.ID]] = true
+			arrow := "-->"
+			if t.inferred {
+				arrow = "-.->"
+			}
+			links = append(links, link{nodeID(lb.ID), arrow, nodeID(t.fact.ID)})
+			through[inCluster[t.fact.ID]] = true
 		}
-		for _, w := range g.servicesBehind(lb.ID) {
+		for _, t := range behind {
+			if t.kubernetes {
+				continue
+			}
+			w := t.fact
 			if c, ok := g.clusterOf(w.ID); ok {
 				w = c
 			}

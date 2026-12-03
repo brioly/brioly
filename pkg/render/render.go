@@ -198,7 +198,7 @@ func Architecture(g *graph, diagram string) string {
 					writeTargetGroup(&b, g, lb, tg, "  - default → ")
 				}
 				for _, r := range byPriority(g.targets(l.ID, facts.EdgeContains)) {
-					fmt.Fprintf(&b, "  - Rule %s when %s\n", strAttr(r, "priority"), code(strings.Join(listAttr(r, "conditions"), " AND ")))
+					fmt.Fprintf(&b, "  - Rule %s when %s\n", strAttr(r, "priority"), ruleConditions(listAttr(r, "conditions")))
 					for _, tg := range g.targets(r.ID, facts.EdgeRoutesTo) {
 						writeTargetGroup(&b, g, lb, tg, "    - → ")
 					}
@@ -318,10 +318,10 @@ func writeKubernetesOwner(b *strings.Builder, g *graph, lb facts.Fact) {
 		if live(svc) {
 			// Read from the cluster: the Service reports this load balancer
 			// and its selector was matched against the running workloads.
-			fmt.Fprintf(b, "- Kubernetes Service %s%s selects %s — %s\n", code(strAttr(svc, "namespace")+"/"+displayName(svc)), ports, orNone(names), evidence(svc))
+			fmt.Fprintf(b, "- Kubernetes Service %s%s selects %s — %s\n", code(strAttr(svc, "namespace")+"/"+displayName(svc)), ports, selected(names), evidence(svc))
 			continue
 		}
-		fmt.Fprintf(b, "- Inferred: that Service is declared in %s%s and selects %s\n", evidence(svc), ports, orNone(names))
+		fmt.Fprintf(b, "- Inferred: that Service is declared in %s%s and selects %s\n", evidence(svc), ports, selected(names))
 	}
 }
 
@@ -614,6 +614,20 @@ func writeData(b *strings.Builder, g *graph) {
 	b.WriteString("\n")
 }
 
+// dependencyLine writes one dependency. An inferred one never reads like
+// one that was observed: it starts with "appears to use" and says what the
+// inference rests on.
+func dependencyLine(from, to facts.Fact, e facts.Edge) string {
+	if e.Derivation.Type != facts.Inferred {
+		return fmt.Sprintf("- **%s** uses **%s** (%s) — found in the configuration of %s", displayName(from), displayName(to), to.Kind, evidence(from))
+	}
+	basis := "matched by a rule, not read from the configuration"
+	if e.Derivation.Producer == components.ProducerTableName {
+		basis = "a variable in its configuration holds this table's name, and it is the only table of that name that was read; the name alone does not prove it is this table"
+	}
+	return fmt.Sprintf("- **%s** appears to use **%s** (%s) — inferred: %s — %s", displayName(from), displayName(to), to.Kind, basis, evidence(from))
+}
+
 func writeDependencies(b *strings.Builder, g *graph) {
 	var lines []string
 	for _, e := range g.snap.Edges {
@@ -625,7 +639,7 @@ func writeDependencies(b *strings.Builder, g *graph) {
 		if !ok1 || !ok2 {
 			continue
 		}
-		lines = append(lines, fmt.Sprintf("- **%s** uses **%s** (%s) — found in the configuration of %s", displayName(from), displayName(to), to.Kind, evidence(from)))
+		lines = append(lines, dependencyLine(from, to, e))
 	}
 	if len(lines) == 0 {
 		return
@@ -662,6 +676,45 @@ func writeExposure(b *strings.Builder, g *graph) {
 	b.WriteString("## Internet exposure\n\n" + strings.Join(lines, "\n") + "\n\n")
 }
 
+// selected names the workloads a Service's selector matched. Only
+// Deployments, StatefulSets, DaemonSets, CronJobs and Jobs are read: a
+// Service whose pods come from something else matched none of them.
+func selected(names []string) string {
+	if len(names) == 0 {
+		return "no workload that was read"
+	}
+	return strings.Join(names, ", ")
+}
+
+// ruleConditions writes when a listener rule applies. Each entry is one
+// condition, its values already joined with OR by the collector; the
+// conditions of a rule all have to hold.
+//
+// A snapshot made before registry version 17 has one entry for each value.
+// A rule has at most one condition of these four fields, so entries that
+// repeat one of them are the values of that condition: joined with OR here.
+func ruleConditions(conditions []string) string {
+	single := map[string]bool{"path-pattern": true, "host-header": true, "http-request-method": true, "source-ip": true}
+	var out []string
+	at := map[string]int{}
+	for _, c := range conditions {
+		field, value, ok := strings.Cut(c, "=")
+		if i, seen := at[field]; ok && seen && single[field] {
+			out[i] += " OR " + value
+			continue
+		}
+		if ok && single[field] {
+			at[field] = len(out)
+		}
+		out = append(out, c)
+	}
+	return strings.Join(codeEach(out), " AND ")
+}
+
+// orNone is for a list that was read as such (an attribute): when it is
+// empty, there is nothing. It is not for a list made by following links
+// to other facts, where "none found" may mean "not read" or "not matched":
+// those places say what was not followed (graph.notFollowed, selected).
 func orNone(ss []string) string {
 	if len(ss) == 0 {
 		return "nothing"
