@@ -363,10 +363,12 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 		}
 		b.WriteString("\n")
 	}
-	b.WriteString("How the level is decided:\n\n" +
+	// The explanation is the same at every reading: it is there for whoever
+	// asks, folded away under a line to click.
+	b.WriteString("<details><summary>How the level is decided</summary>\n\n" +
 		"- **High**: a security group lets the whole internet reach every port, or a port of remote access, a database, a cache or cluster control; a database has a public address" + moreHigh + ".\n" +
 		"- **Medium**: a security group lets the whole internet reach another port that is not a web port; a Kubernetes API server answers any address; database storage is not encrypted" + cfMedium + moreMedium + ".\n" +
-		"- **Low**: web ports (80, 443) or ICMP open to the internet, which a public site needs; an open group that nothing is attached to; plain HTTP without a redirect; tasks with public addresses; NodePort Services; a database instance in one availability zone" + cfLow + moreLow + vercelLow + wafLow + ".\n\n")
+		"- **Low**: web ports (80, 443) or ICMP open to the internet, which a public site needs; an open group that nothing is attached to; plain HTTP without a redirect; tasks with public addresses; NodePort Services; a database instance in one availability zone" + cfLow + moreLow + vercelLow + wafLow + ".\n\n</details>\n\n")
 
 	b.WriteString("## What the internet can reach\n\n")
 	if reachText.Len() == 0 && cfHosts == "" {
