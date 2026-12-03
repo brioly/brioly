@@ -560,7 +560,7 @@ func shortKind(f facts.Fact) string {
 	case "cloudflare.pages_project":
 		return "Pages"
 	case "vercel.project":
-		return strings.TrimSpace("Vercel " + strAttr(f, "framework"))
+		return strings.TrimSpace("Vercel " + vercelFramework(f))
 	default:
 		return "EC2 " + strAttr(f, "instance_type")
 	}

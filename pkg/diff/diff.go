@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/brioly/brioly/pkg/facts"
+	"github.com/brioly/brioly/pkg/render"
 )
 
 // Severities, from most to least important.
@@ -654,12 +655,18 @@ func (d *differ) compared(ids []string, v *view) []string {
 	return out
 }
 
-// named is a fact as a reader is told of it: its name and its kind.
+// named is a fact as a reader is told of it: its name and what it is, in
+// the words the documents use ("DNS record"), or its kind when the
+// documents have no word for it.
 func named(f facts.Fact) string {
 	if f.ID == "" {
 		return ""
 	}
-	return label(f) + " (" + f.Kind + ")"
+	what := render.KindNoun(f.Kind)
+	if what == "" {
+		what = f.Kind
+	}
+	return label(f) + " (" + what + ")"
 }
 
 func label(f facts.Fact) string {
