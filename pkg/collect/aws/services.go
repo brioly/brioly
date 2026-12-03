@@ -415,7 +415,8 @@ func (s *scan) collectECS() {
 		clusterARNs = append(clusterARNs, out.ClusterArns...)
 	}
 	var serr, terr error
-	taskDefs := map[string]bool{} // task definition ARNs (with revision) to describe
+	taskDefs := map[string]bool{}   // task definition ARNs (with revision) to describe
+	clusters := map[string]string{} // cluster ARN -> fact ID
 	for i := 0; i < len(clusterARNs) && err == nil; i += 100 {
 		batch := clusterARNs[i:min(i+100, len(clusterARNs))]
 		out, e := s.c.ECS.DescribeClusters(s.ctx, &ecs.DescribeClustersInput{Clusters: batch})
@@ -428,6 +429,7 @@ func (s *scan) collectECS() {
 			f.Attributes["capacity_providers"] = facts.SortedStrings(c.CapacityProviders)
 			f.Volatile = map[string]any{"status": aws.ToString(c.Status)}
 			s.add(f)
+			clusters[aws.ToString(c.ClusterArn)] = f.ID
 			if e := s.collectServices(f.ID, c.ClusterArn, taskDefs); e != nil {
 				serr = e
 			}
@@ -435,6 +437,36 @@ func (s *scan) collectECS() {
 	}
 	s.cover("aws.ecs.cluster", err)
 	s.coverChild("aws.ecs.service", "aws.ecs.cluster", err, serr)
+	// The families services use: a task definition only a rule or a
+	// schedule names can be one that no longer exists.
+	ofServices := map[string]bool{}
+	for a := range taskDefs {
+		ofServices[taskDefFamilyARN(a)] = true
+	}
+	if s.c.Events != nil && s.c.Scheduler != nil {
+		rerr, scherr := s.collectScheduledTasks(clusters, taskDefs)
+		switch {
+		case err != nil || (rerr == nil && scherr == nil) || (refused(rerr) && refused(scherr)):
+			s.coverChild("aws.ecs.scheduled_task", "aws.ecs.cluster", err, firstErr(rerr, scherr))
+		default:
+			// One of the two was read, or a part of one: what was read is
+			// kept and the kind is partial, so that what a later scan no
+			// longer finds is not taken for deleted, nor kept for ever.
+			part := "EventBridge rules"
+			if rerr == nil {
+				part = "EventBridge Scheduler schedules"
+			}
+			s.coverParts("aws.ecs.scheduled_task", nil, firstErr(rerr, scherr), part)
+		}
+		// The task definitions only they name were then not all found:
+		// that kind is not complete either. (A refusal is the same at
+		// every scan: nothing was ever read through it.)
+		for _, e := range []error{rerr, scherr} {
+			if e != nil && !refused(e) {
+				terr = firstErr(terr, e)
+			}
+		}
+	}
 
 	// Services of one family can run different revisions (mid-deployment,
 	// or a worker pinned to an old one). The fact is per family, so describe
@@ -452,9 +484,20 @@ func (s *scan) collectECS() {
 	}
 	sort.Strings(arns)
 	for _, arn := range arns {
-		out, e := s.c.ECS.DescribeTaskDefinition(s.ctx, &ecs.DescribeTaskDefinitionInput{TaskDefinition: aws.String(arn)})
+		// A schedule may name the family alone: its latest active revision.
+		ask := arn
+		if taskDefFamilyARN(arn) == arn {
+			ask = familyName(arn)
+		}
+		out, e := s.c.ECS.DescribeTaskDefinition(s.ctx, &ecs.DescribeTaskDefinitionInput{TaskDefinition: aws.String(ask)})
 		if e != nil {
-			terr = e
+			// A rule can go on naming a task definition that was
+			// deregistered: it is then not there to read, and the
+			// scheduled task says which family it names.
+			if !ofServices[taskDefFamilyARN(arn)] && (gone(e) || errorCode(e) == "ClientException") {
+				continue
+			}
+			terr = firstErr(terr, e)
 			continue
 		}
 		s.addTaskDefinition(out.TaskDefinition)

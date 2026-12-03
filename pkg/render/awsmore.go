@@ -2,6 +2,7 @@ package render
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -118,7 +119,51 @@ func writeAWSEdge(b *strings.Builder, g *graph) {
 			hosts := append(listAttr(d, "aliases"), strAttr(d, "domain_name"))
 			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(name), codeList(hosts), dash(codeList(listAttr(d, "origins"))),
 				dash(strings.Join(leadsTo(g, d, facts.EdgeRoutesTo), ", ")), dash(strings.Join(listAttr(d, "viewer_protocol_policies"), ", ")),
-				dash(strAttr(d, "min_tls_version")), yesNo(boolAttr(d, "web_acl")), evidence(d))
+				dash(strAttr(d, "min_tls_version")), webACLCell(g, d), evidence(d))
+		}
+		b.WriteString("\n")
+	}
+
+	if acls := g.kind("aws.wafv2.web_acl"); len(acls) > 0 {
+		b.WriteString("## Web application firewall (WAF)\n\n" +
+			"The web ACLs that were read and what each stands in front of. What a rule matches (addresses, patterns) is not kept. WAF Classic is not read.\n\n" +
+			"| Web ACL | For | Default action | Managed rule groups | Other rules | In front of | Source |\n|---|---|---|---|---|---|---|\n")
+		for _, a := range acls {
+			scope := "this region"
+			if strAttr(a, "scope") == "cloudfront" {
+				scope = "CloudFront"
+			}
+			var front []string
+			for _, r := range g.sources(a.ID, facts.EdgeUses) {
+				what := kindNouns[r.Kind][0] + " " + displayName(r)
+				// A web ACL is on stages of an API: which ones is said.
+				var stages []string
+				for _, st := range listAttr(a, "api_stages") {
+					if api, name, _ := strings.Cut(st, "/"); r.Kind == "aws.apigateway.api" && strings.HasSuffix(r.ID, "/restapis/"+api) {
+						stages = append(stages, name)
+					}
+				}
+				if len(stages) == 1 {
+					what += " (stage " + stages[0] + " only)"
+				} else if len(stages) > 1 {
+					what += " (stages " + strings.Join(stages, ", ") + " only)"
+				}
+				front = append(front, what)
+			}
+			sort.Strings(front)
+			protects := "nothing that was read"
+			switch {
+			case len(front) > 0:
+				protects = mdEscape(strings.Join(front, ", "))
+			case slices.Contains(listAttr(a, "unread"), "resources"):
+				protects = "not read"
+			}
+			rules, action := mdEscape(strings.Join(listAttr(a, "managed_rule_groups"), ", ")), strAttr(a, "default_action")
+			other := mdEscape(strings.Join(listAttr(a, "rules"), ", "))
+			if slices.Contains(listAttr(a, "unread"), "rules") {
+				rules, other, action = "not read", "not read", "not read"
+			}
+			fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(a)), scope, dash(action), dash(rules), dash(other), protects, evidence(a))
 		}
 		b.WriteString("\n")
 	}
@@ -462,4 +507,45 @@ func awsLinks(g *graph, drawn map[string]bool) (links, events []diagramLink) {
 		}
 	}
 	return links, events
+}
+
+// webACLs are the web ACLs that were read in front of a resource.
+func webACLs(g *graph, f facts.Fact) []facts.Fact {
+	var out []facts.Fact
+	for _, a := range g.targets(f.ID, facts.EdgeUses) {
+		if a.Kind == "aws.wafv2.web_acl" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// webACLCell says whether a distribution has a web ACL: its name when the
+// web ACL was read, and otherwise what the distribution itself says.
+func webACLCell(g *graph, d facts.Fact) string {
+	var names []string
+	for _, a := range webACLs(g, d) {
+		names = append(names, mdEscape(displayName(a)))
+	}
+	if len(names) > 0 {
+		return strings.Join(names, ", ")
+	}
+	return yesNo(boolAttr(d, "web_acl"))
+}
+
+// webACLsRead reports whether the web ACLs of a resource's account and
+// region were read in full, each with what it stands in front of: only
+// then does "no web ACL" mean there is none.
+func webACLsRead(g *graph, f facts.Fact) bool {
+	for _, a := range g.kind("aws.wafv2.web_acl") {
+		if a.Source == f.Source && slices.Contains(listAttr(a, "unread"), "resources") {
+			return false
+		}
+	}
+	for _, c := range g.snap.Coverage {
+		if c.Connector == f.Source.Connector && c.Scope == f.Source.Scope && c.Region == f.Source.Region && c.Kind == "aws.wafv2.web_acl" {
+			return c.Status == facts.CoverageComplete
+		}
+	}
+	return false
 }
