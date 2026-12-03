@@ -215,7 +215,7 @@ func writeVercel(b *strings.Builder, g *graph) {
 	b.WriteString("\"Domains\" lists the verified domains assigned to the project for production at Vercel, the project's `vercel.app` address among them. " +
 		"That is what Vercel answers for; whether a domain's DNS points at Vercel is known only where a DNS record that was read says so. " +
 		"The API does not report every kind of deployment protection for every project: a kind it did not report is listed as such, and is not taken to be off. " +
-		"The names of a project's environment variables are " + g.inFacts() + ", by the target they are set for; their values are never kept.\n\n")
+		"The names of a project's environment variables are " + g.inFacts() + ", by the target they are set for; their values are never kept. Of a variable Vercel stores as plain text, the host names of the addresses in its value are matched to the load balancers, APIs, distributions and projects that were read (see Runtime dependencies), and only a fingerprint of each host name is kept; an encrypted or sensitive variable's value is never looked at.\n\n")
 }
 
 // hasVercel reports whether a snapshot says anything about Vercel.

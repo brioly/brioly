@@ -16,10 +16,16 @@
 //
 //   - The list of projects carries every environment variable with its
 //     value (plain text or ciphertext). The bytes of that answer are
-//     received; only a variable's name, the targets it is set for and
-//     whether it is set for a custom environment are decoded out of them,
-//     and a value is never decoded or kept. The endpoints that return or
-//     decrypt a value are never called.
+//     received; a variable's name, the targets it is set for and whether
+//     it is set for a custom environment are decoded out of them. No value
+//     is kept. Of a variable Vercel stores as plain text (type "plain":
+//     not encrypted, not sensitive), the value is looked at for one thing,
+//     the host names of the addresses in it, and of each host name only a
+//     fingerprint (facts.RefHash) is kept: a rule matches it to the load
+//     balancer, API or DNS record of that address when a scan read one
+//     (package components). The value of an encrypted or sensitive
+//     variable is never decoded, and the endpoints that return or decrypt
+//     a value are never called.
 //   - The same list carries the project's latest deployments, its deploy
 //     hooks (addresses that start a deployment for whoever has them), the
 //     secrets that bypass deployment protection, and much else. None of it
@@ -56,6 +62,7 @@ import (
 
 	"github.com/brioly/brioly/pkg/collect"
 	"github.com/brioly/brioly/pkg/facts"
+	"github.com/brioly/brioly/pkg/redact"
 )
 
 // Connector is the Source.Connector of facts read from Vercel.
@@ -163,19 +170,130 @@ type link struct {
 	ProductionBranch         string `json:"productionBranch"`
 }
 
-// envVar decodes an environment variable's name, the targets it is set for
-// and the custom environments it is set for. Its value is in the same
-// object, as plain text or as ciphertext ("value", and in some answers
-// "vsmValue", "legacyValue" and an encrypted copy inside
-// "internalContentHint"), and so is a comment someone wrote about it. None
-// of them is a field here: the bytes of the answer are received, and these
-// are never decoded out of them.
+// envVar is what is kept of an environment variable: its name, the targets
+// it is set for, the custom environments it is set for, and the
+// fingerprints of the host names in its value when Vercel stores the value
+// as plain text. The value itself is in the same object, as plain text or
+// as ciphertext ("value", and in some answers "vsmValue", "legacyValue"
+// and an encrypted copy inside "internalContentHint"), and so is a comment
+// someone wrote about it. None of them is a field here: nothing that is
+// decoded can carry a value further.
 type envVar struct {
-	Key    string  `json:"key"`
-	Target targets `json:"target"`
+	Key    string
+	Target targets
 	// The custom environments the variable is set for, by their IDs. Only
 	// whether there is one is used.
-	CustomEnvironmentIDs []string `json:"customEnvironmentIds"`
+	CustomEnvironmentIDs []string
+	// hostRefs are fingerprints (facts.RefHash) of host names: see hostRefs.
+	hostRefs []string
+}
+
+// UnmarshalJSON reads a variable out of the API's answer. The value of a
+// variable of type "plain" is read here and nowhere else, for the host
+// names in it; it does not leave this function. The value of any other
+// type (ciphertext, or empty for a sensitive one) is not decoded at all.
+func (v *envVar) UnmarshalJSON(b []byte) error {
+	var raw struct {
+		Key                  string   `json:"key"`
+		Target               targets  `json:"target"`
+		CustomEnvironmentIDs []string `json:"customEnvironmentIds"`
+		// Raw, so that a type in a form this program does not know is
+		// simply not "plain", and fails nothing.
+		Type  json.RawMessage `json:"type"`
+		Value json.RawMessage `json:"value"`
+	}
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	*v = envVar{Key: raw.Key, Target: raw.Target, CustomEnvironmentIDs: raw.CustomEnvironmentIDs}
+	if string(raw.Type) == `"plain"` && len(raw.Value) <= maxEnvValue {
+		var value string
+		if json.Unmarshal(raw.Value, &value) == nil {
+			v.hostRefs = hostRefs(raw.Key, value)
+		}
+	}
+	return nil
+}
+
+// namesAddress reports whether the upper-case name of a variable says its
+// value is an address.
+func namesAddress(name string) bool {
+	for _, part := range []string{"HOST", "URL", "URI", "ENDPOINT", "DOMAIN", "ORIGIN", "ADDR"} {
+		if strings.Contains(name, part) {
+			return true
+		}
+	}
+	return false
+}
+
+// maxEnvValue bounds the value that is looked at for host names, and
+// maxHostRefs the fingerprints kept of one project.
+const (
+	maxEnvValue = 4096
+	maxHostRefs = 200
+)
+
+// hostShape is what a host name looks like, and hostAddress the host of an
+// address written with a scheme ("https://api.example.com/v1").
+var (
+	hostShape   = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$`)
+	hostAddress = regexp.MustCompile(`://([^/?#\s"'<>,;]+)`)
+	hasLetter   = regexp.MustCompile(`[a-z]`)
+)
+
+// hostRefs returns the fingerprints of the host names in the value of a
+// plain-text variable: the host of every address written with a scheme
+// (https://api.example.com/v1), and, for a variable whose own name says it
+// holds an address (API_HOST, BACKEND_URL, CDN_DOMAIN), the value itself
+// when it is nothing but a host name with an optional port and path. A
+// value that merely has a dot in it (a version, a flag, a person's name)
+// is not a host name because it could be one. The names are not kept;
+// the scans that read a load balancer, an API, a distribution or a DNS
+// record keep its address, and a rule matches the two by fingerprint
+// (package components). Nothing else in a value leaves a trace.
+//
+// A fingerprint of a name can be confirmed by someone who guesses the
+// name, so this errs on the side of making none: a variable whose own name
+// says it is a secret is not looked at, nor a value that the masking rules
+// take for a credential, nor a value with an "@" in it (an address that
+// carries a user, or a mail address: what stands before the "@" is not
+// for a fingerprint, and telling the two sides apart is not left to a
+// pattern). Of an address only the host is used, never the path or query.
+func hostRefs(name, value string) []string {
+	n := strings.ToUpper(name)
+	for _, part := range []string{"PASS", "PWD", "SECRET", "TOKEN", "KEY", "CREDENTIAL", "PRIVATE", "AUTH", "CERT", "SIGNATURE", "SALT", "DSN", "USER", "LOGIN", "MAIL"} {
+		if strings.Contains(n, part) {
+			return nil
+		}
+	}
+	if strings.Contains(value, "@") {
+		return nil
+	}
+	red, err := redact.Shared()
+	if err != nil || red.Masks(name, value) {
+		return nil // without the masker nothing is taken on trust
+	}
+	value = strings.ToLower(strings.TrimSpace(value))
+	var candidates []string
+	for _, m := range hostAddress.FindAllStringSubmatch(value, -1) {
+		candidates = append(candidates, m[1])
+	}
+	if !strings.Contains(value, "://") && !strings.ContainsAny(value, " \t\n") && namesAddress(n) {
+		host, _, _ := strings.Cut(value, "/")
+		candidates = append(candidates, host)
+	}
+	var out []string
+	for _, c := range candidates {
+		c, _, _ = strings.Cut(c, ":")
+		c = strings.TrimSuffix(c, ".")
+		// A host name, and not an IP address or a version number: its last
+		// label has a letter.
+		if len(c) > maxText || !hostShape.MatchString(c) || !hasLetter.MatchString(c[strings.LastIndex(c, ".")+1:]) {
+			continue
+		}
+		out = append(out, facts.RefHash(c))
+	}
+	return out
 }
 
 // targets is the list of targets a variable is set for. The API writes it
@@ -717,7 +835,9 @@ func (s *scan) describe(f *facts.Fact, p project) {
 	// and "not read" are different things.
 	byTarget := map[string][]string{"env_keys": {}, "preview_env_keys": {}, "development_env_keys": {}}
 	unreadable := false
+	var refs []string
 	for _, v := range *p.Env {
+		refs = append(refs, v.hostRefs...)
 		// A name that is not a variable's name is not kept: nothing but a
 		// name may come out of this object.
 		if !envName.MatchString(v.Key) {
@@ -740,6 +860,16 @@ func (s *scan) describe(f *facts.Fact, p project) {
 	}
 	for attr, names := range byTarget {
 		f.Attributes[attr] = facts.SortedStrings(names)
+	}
+	// Whatever target a variable is set for: an address a preview
+	// deployment uses is as much something the project reaches.
+	// Read, so the list is there, empty or not (as the lists of names
+	// are): a project that no longer holds an address must not be taken
+	// for one whose variables were not read.
+	if refs = facts.SortedStrings(refs); len(refs) <= maxHostRefs {
+		f.Attributes["endpoint_refs"] = refs
+	} else {
+		unread(f, fmt.Sprintf("the addresses in environment variables (more than %d)", maxHostRefs))
 	}
 	if unreadable {
 		unread(f, "the targets of some environment variables")

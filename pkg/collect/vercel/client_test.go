@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/brioly/brioly/pkg/facts"
 )
 
 const clientToken = "vercel-client-test-token-1111"
@@ -494,8 +496,29 @@ func TestWhatIsDecodedHasNoPlaceForAValue(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprintf("%+v", v); got != "{Key:API_KEY Target:{list:[production] unreadable:false} CustomEnvironmentIDs:[]}" {
+	if got := fmt.Sprintf("%+v", v); got != "{Key:API_KEY Target:{list:[production] unreadable:false} CustomEnvironmentIDs:[] hostRefs:[]}" {
 		t.Errorf("an environment variable decodes to %s", got)
+	}
+	// Of a plain-text value that holds an address, the fingerprint of its
+	// host name is what comes out, and nothing else of the value: not for
+	// an encrypted or a sensitive variable, whatever its value looks like.
+	for typ, want := range map[string]string{"plain": "[" + facts.RefHash("api.example.com") + "]", "encrypted": "[]", "sensitive": "[]", "secret": "[]", "system": "[]", "": "[]", "Plain": "[]"} {
+		raw := `{"key":"API_URL","type":"` + typ + `","target":["production"],"value":"https://api.example.com/V2?x=V3","vsmValue":"https://v.example.com","comment":"https://c.example.com"}`
+		var v envVar
+		if err := json.Unmarshal([]byte(raw), &v); err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%+v", v); got != "{Key:API_URL Target:{list:[production] unreadable:false} CustomEnvironmentIDs:[] hostRefs:"+want+"}" {
+			t.Errorf("a %q variable decodes to %s", typ, got)
+		}
+	}
+	// A type in a form this program does not know fails nothing: the name
+	// is read as before, and the value is not looked at.
+	for _, typ := range []string{`5`, `["plain"]`, `{"a":"plain"}`, `null`} {
+		var v envVar
+		if err := json.Unmarshal([]byte(`{"key":"API_URL","type":`+typ+`,"target":["production"],"value":"https://api.example.com"}`), &v); err != nil || v.Key != "API_URL" || len(v.hostRefs) != 0 {
+			t.Errorf("a variable of type %s: %+v, %v", typ, v, err)
+		}
 	}
 	var l link
 	if err := json.Unmarshal([]byte(`{"type":"github","org":"acme","repo":"web","productionBranch":"main","gitCredentialId":"V1",

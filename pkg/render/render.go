@@ -636,6 +636,11 @@ func writeData(b *strings.Builder, g *graph) {
 // one that was observed: it starts with "appears to use" and says what the
 // inference rests on.
 func dependencyLine(from, to facts.Fact, e facts.Edge) string {
+	// A Vercel project's variable holds the address: that is what was
+	// read, not a request.
+	if e.Derivation.Producer == components.ProducerProjectEndpoint {
+		return fmt.Sprintf("- **%s** is configured with the address of **%s** (%s) — a plain-text environment variable of the project holds it — %s", displayName(from), displayName(to), to.Kind, evidence(from))
+	}
 	if e.Derivation.Type != facts.Inferred {
 		return fmt.Sprintf("- **%s** uses **%s** (%s) — found in the configuration of %s", displayName(from), displayName(to), to.Kind, evidence(from))
 	}

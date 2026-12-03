@@ -30,6 +30,26 @@ var planted = []string{
 	"PLANTED-VERIFY-TOKEN", "PLANTED-INVITE-CODE", "PLANTED-BILLING-EMAIL", "PLANTED-MEMBER-EMAIL", "PLANTED-SAML", "PLANTED-TRUSTED-IP-NOTE",
 	"PLANTED-COMMIT-MESSAGE", "PLANTED-CREATOR", "PLANTED-OIDC", "PLANTED-ERROR-MESSAGE", "PLANTED-PASSWORD",
 	"198.51.100.77",
+	// In the plain-text variables whose host names are fingerprinted: the
+	// names themselves and everything around them.
+	"api.example.com", "PLANTED-URL-USER", "PLANTED-URL-PASSWORD", "PLANTED-URL-PATH", "PLANTED-URL-QUERY", "internal.example.net",
+	"hooks.example.org", "PLANTED-BARE-PATH", "cdn.example.com", "backend.example.org",
+}
+
+// plainValues are the values of the fake's plain-text variables, by name.
+// One without an entry has a value with no address in it.
+var plainValues = map[string]string{
+	"NEXT_PUBLIC_API_URL": "https://API.example.com:8443/PLANTED-URL-PATH?q=PLANTED-URL-QUERY",
+	// An address with a user and a password in it is a credential to the
+	// masking rules: nothing of it is used, not even its host name.
+	"LEGACY_BACKEND": "https://PLANTED-URL-USER:PLANTED-URL-PASSWORD@backend.example.org/x",
+	"UPSTREAMS":      "https://internal.example.net/a, http://10.0.0.7:9000/b",
+	"ASSET_HOST":     "cdn.example.com/PLANTED-BARE-PATH",
+	// Its name says it is a secret: not looked at, whatever it holds.
+	"WEBHOOK_SECRET_URL": "https://hooks.example.org/PLANTED-URL-PATH",
+	// Not addresses.
+	"RELEASE": "v1.2.3",
+	"MOTD":    "see docs.example.com for more",
 }
 
 // deployed are values that differ between the fake's answers before and
@@ -115,6 +135,9 @@ func (f *fake) env(key, typ string, target any) map[string]any {
 	switch typ {
 	case "plain":
 		value = "PLANTED-ENV-PLAIN-VALUE"
+		if v, ok := plainValues[key]; ok {
+			value = v
+		}
 	case "system":
 		value = "PLANTED-SYSTEM-VALUE"
 	}
@@ -199,6 +222,12 @@ func (f *fake) data() *data {
 						f.env("STRIPE_SECRET_KEY", "sensitive", []string{"production"}),
 						f.env("NEXT_PUBLIC_API_URL", "plain", []string{"production", "preview", "development"}),
 						f.env("DEBUG", "plain", "development"),
+						f.env("UPSTREAMS", "plain", []string{"production"}),
+						f.env("ASSET_HOST", "plain", []string{"preview"}),
+						f.env("WEBHOOK_SECRET_URL", "plain", []string{"production"}),
+						f.env("RELEASE", "plain", []string{"production"}),
+						f.env("MOTD", "plain", []string{"production"}),
+						f.env("LEGACY_BACKEND", "plain", []string{"production"}),
 						f.env("VERCEL_URL", "system", []string{"preview"}),
 						custom(f.env("STAGING_ONLY", "encrypted", []string{}), "env_staging"),
 					},

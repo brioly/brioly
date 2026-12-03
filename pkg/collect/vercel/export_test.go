@@ -7,3 +7,6 @@ func Limits(teams, projects, domains, envKeys int) (restore func()) {
 	maxTeams, maxProjects, maxDomains, maxEnvKeys = teams, projects, domains, envKeys
 	return func() { maxTeams, maxProjects, maxDomains, maxEnvKeys = t, p, d, e }
 }
+
+// HostRefs is hostRefs, for a test.
+func HostRefs(name, value string) []string { return hostRefs(name, value) }
