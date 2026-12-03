@@ -357,6 +357,13 @@ func (f fakeSQS) GetQueueAttributes(_ context.Context, in *sqs.GetQueueAttribute
 			return nil, fmt.Errorf("attribute %s must not be requested", n)
 		}
 	}
+	// As SQS does: asking a standard queue for an attribute only FIFO
+	// queues have fails the whole request.
+	for _, n := range in.AttributeNames {
+		if n == "FifoQueue" && !strings.HasSuffix(aws.ToString(in.QueueUrl), ".fifo") {
+			return nil, &smithy.GenericAPIError{Code: "InvalidAttributeName", Message: "Unknown Attribute FifoQueue."}
+		}
+	}
 	// A real answer holds only what was asked for; the policy and the
 	// counts are here to show that nothing reads them.
 	a := map[string]string{"Policy": "queue-policy-document", "ApproximateNumberOfMessages": "4" + f.g.s(), "LastModifiedTimestamp": f.g.s(),
