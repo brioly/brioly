@@ -66,13 +66,10 @@ func linkNodes(s *facts.Snapshot) {
 		}
 	}
 	parents := map[string][]string{} // fact -> what contains it
-	isEKS := map[string]bool{}       // k8s.cluster facts that are an EKS cluster
+	isEKS := facts.SameClusters(s)   // k8s.cluster facts that are an EKS cluster
 	for _, e := range s.Edges {
-		switch {
-		case e.Type == facts.EdgeContains:
+		if e.Type == facts.EdgeContains {
 			parents[e.To] = append(parents[e.To], e.From)
-		case e.Type == facts.EdgeRunsOn && kinds[e.From] == "k8s.cluster" && kinds[e.To] == "aws.eks.cluster":
-			isEKS[e.From] = true
 		}
 	}
 	vpcOf := func(id string) string {
@@ -105,7 +102,7 @@ func linkNodes(s *facts.Snapshot) {
 		}
 		for _, c := range parents[f.ID] {
 			// An EKS cluster is placed by what AWS says of it.
-			if kinds[c] != "k8s.cluster" || isEKS[c] {
+			if _, eks := isEKS[c]; kinds[c] != "k8s.cluster" || eks {
 				continue
 			}
 			for vpc := range vpcs {

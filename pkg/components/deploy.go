@@ -76,7 +76,9 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 	out := map[string]DeployStatus{}
 	var targets []facts.Fact
 	byName := map[string][]facts.Fact{} // "kind\x00name" -> facts
-	clusterOf := map[string]string{}    // fact ID -> name of the cluster that holds or runs it
+	clusterOf := map[string]string{}    // ECS service -> name of the cluster that holds it
+	runsOn := map[string]string{}       // Kubernetes workload -> the cluster fact it runs on
+	byID := map[string]facts.Fact{}     // cluster facts
 	names, kinds := map[string]string{}, map[string]string{}
 	images := map[string][]string{} // image repository -> facts that run it
 	var manifests, projects []facts.Fact
@@ -84,6 +86,8 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 	for _, f := range s.Facts {
 		names[f.ID], kinds[f.ID] = f.Name, f.Kind
 		switch f.Kind {
+		case "aws.eks.cluster", "k8s.cluster":
+			byID[f.ID] = f
 		case "code.repository":
 			github[f.ID] = onGitHub(f)
 		case "code.deploy_target":
@@ -133,8 +137,17 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 		case e.Type == facts.EdgeContains && kinds[e.From] == "aws.ecs.cluster":
 			clusterOf[e.To] = names[e.From]
 		case e.Type == facts.EdgeRunsOn && (kinds[e.To] == "aws.eks.cluster" || kinds[e.To] == "k8s.cluster"):
-			clusterOf[e.From] = names[e.To]
+			if kinds[e.From] != "k8s.cluster" { // that edge says the two are one cluster
+				runsOn[e.From] = e.To
+			}
 		}
+	}
+	// A workload's cluster is the cluster that cluster is: read through its
+	// API server apart from the cloud account, it is still the EKS cluster.
+	same := facts.SameClusters(s)
+	clusterFor := func(workload string) (facts.Fact, bool) {
+		c, ok := byID[facts.ClusterOf(same, runsOn[workload])]
+		return c, ok
 	}
 
 	for _, t := range targets {
@@ -220,8 +233,14 @@ func DeployStatuses(s *facts.Snapshot) map[string]DeployStatus {
 			for _, where := range []string{"live", "declared"} {
 				found = byName[where+"\x00"+strings.ToLower(str("workload_kind"))+"/"+str("workload")]
 				found = stated(found, "namespace", func(f facts.Fact) string { return attrString(f, "namespace") })
-				if where == "live" {
-					found = stated(found, "cluster", func(f facts.Fact) string { return clusterOf[f.ID] })
+				if where == "live" && str("cluster") != "" {
+					var in []facts.Fact
+					for _, f := range found {
+						if c, ok := clusterFor(f.ID); ok && clusterIs(c, str("cluster"), str("region"), str("account")) {
+							in = append(in, f)
+						}
+					}
+					found = in
 				}
 				if len(found) > 0 {
 					break
@@ -464,4 +483,34 @@ func deployEvidence(ix *index, comps map[string]*facts.Component) (byImage, byDe
 	byImage = collect(images, func(link) bool { return true })
 	byDeploy = collect(plain, func(l link) bool { return len(deployed[l.repo]) == 1 })
 	return byImage, byDeploy
+}
+
+var eksARN = regexp.MustCompile(`^arn:aws[a-z-]*:eks:([a-z0-9-]+):(\d{12}):cluster/(.+)$`)
+
+// clusterIs reports whether a cluster fact is the cluster a workflow
+// names. A workflow names an EKS cluster by its name ("aws eks
+// update-kubeconfig --name"), with the region and sometimes the account.
+//
+// An EKS cluster is compared by its name and by where AWS says it is. A
+// cluster known only from a kubeconfig is compared by the name the
+// kubeconfig gives it; "aws eks update-kubeconfig" writes that name as the
+// cluster's ARN, which then says the name, region and account. Where the
+// cluster's region or account is not known, what the workflow states of
+// them excludes nothing.
+func clusterIs(c facts.Fact, name, region, account string) bool {
+	cName, cRegion, cAccount := c.Name, "", ""
+	if c.Kind == "aws.eks.cluster" {
+		cRegion, cAccount = c.Source.Region, c.Source.Scope
+	}
+	for _, n := range []string{c.Name, c.ID} {
+		if m := eksARN.FindStringSubmatch(n); m != nil {
+			cRegion, cAccount, cName = m[1], m[2], m[3]
+			break
+		}
+	}
+	if m := eksARN.FindStringSubmatch(name); m != nil { // the workflow gave an ARN
+		region, account, name = m[1], m[2], m[3]
+	}
+	differs := func(stated, known string) bool { return stated != "" && known != "" && stated != known }
+	return (name == cName || name == c.Name) && !differs(region, cRegion) && !differs(account, cAccount)
 }

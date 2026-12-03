@@ -371,3 +371,89 @@ func TestManifestPathWithoutWorkloads(t *testing.T) {
 		t.Errorf("status = %+v", st)
 	}
 }
+
+// A workflow that names a cluster is linked to the workload that runs in
+// that cluster, however the cluster was read: with its cloud account, apart
+// from it (and recognised as the EKS cluster by its API endpoint, under
+// whatever name the kubeconfig gives it), or with no cloud account at all.
+func TestTheClusterAWorkflowNamesHoweverItWasRead(t *testing.T) {
+	const arn = "arn:aws:eks:eu-west-1:111122223333:cluster/shop"
+	live := facts.Source{Connector: liveConnector, Scope: "shop"}
+	// Each way of reading returns the workload that runs in cluster "shop"
+	// of account 111122223333 in eu-west-1.
+	readings := map[string]func(w *world) string{
+		"with its account": func(w *world) string {
+			c := w.fact("aws:"+arn, "aws.eks.cluster", "shop", aws("111122223333", "eu-west-1"), nil)
+			id := w.fact("k8s:"+c+":prod/deployment/api", "k8s.workload", "api", live, map[string]any{"workload_kind": "Deployment", "namespace": "prod"})
+			w.edge(facts.EdgeRunsOn, id, c)
+			return id
+		},
+		"apart, kubeconfig names it by ARN": func(w *world) string {
+			w.fact("aws:"+arn, "aws.eks.cluster", "shop", aws("111122223333", "eu-west-1"), map[string]any{"endpoint_host": "ABC.gr7.eu-west-1.eks.amazonaws.com"})
+			c := w.fact("k8s:cluster:abc.gr7.eu-west-1.eks.amazonaws.com", "k8s.cluster", arn, live, map[string]any{"server": "abc.gr7.eu-west-1.eks.amazonaws.com"})
+			id := w.fact("k8s:"+c+":prod/deployment/api", "k8s.workload", "api", live, map[string]any{"workload_kind": "Deployment", "namespace": "prod"})
+			w.edge(facts.EdgeRunsOn, id, c)
+			return id
+		},
+		"apart, kubeconfig names it otherwise": func(w *world) string {
+			w.fact("aws:"+arn, "aws.eks.cluster", "shop", aws("111122223333", "eu-west-1"), map[string]any{"endpoint_host": "abc.gr7.eu-west-1.eks.amazonaws.com"})
+			c := w.fact("k8s:cluster:abc.gr7.eu-west-1.eks.amazonaws.com", "k8s.cluster", "admin@production", live, map[string]any{"server": "abc.gr7.eu-west-1.eks.amazonaws.com"})
+			id := w.fact("k8s:"+c+":prod/deployment/api", "k8s.workload", "api", live, map[string]any{"workload_kind": "Deployment", "namespace": "prod"})
+			w.edge(facts.EdgeRunsOn, id, c)
+			return id
+		},
+		"without its account, kubeconfig names it by ARN": func(w *world) string {
+			c := w.fact("k8s:cluster:abc.gr7.eu-west-1.eks.amazonaws.com", "k8s.cluster", arn, live, map[string]any{"server": "abc.gr7.eu-west-1.eks.amazonaws.com"})
+			id := w.fact("k8s:"+c+":prod/deployment/api", "k8s.workload", "api", live, map[string]any{"workload_kind": "Deployment", "namespace": "prod"})
+			w.edge(facts.EdgeRunsOn, id, c)
+			return id
+		},
+	}
+	// What the workflow states of the cluster, and whether that is cluster
+	// "shop" of that account and region.
+	stated := []struct {
+		name string
+		says map[string]any
+		same bool
+	}{
+		{"its name", map[string]any{"cluster": "shop"}, true},
+		{"its name and region", map[string]any{"cluster": "shop", "region": "eu-west-1"}, true},
+		{"its name, region and account", map[string]any{"cluster": "shop", "region": "eu-west-1", "account": "111122223333"}, true},
+		{"its ARN", map[string]any{"cluster": arn}, true},
+		{"no cluster", map[string]any{}, true},
+		{"no cluster, and the region the job signed in to", map[string]any{"region": "us-east-1"}, true},
+		{"another name", map[string]any{"cluster": "other"}, false},
+		{"its name in another region", map[string]any{"cluster": "shop", "region": "us-east-1"}, false},
+		{"its name in another account", map[string]any{"cluster": "shop", "region": "eu-west-1", "account": "999999999999"}, false},
+	}
+	for how, read := range readings {
+		for _, c := range stated {
+			w := newWorld(t)
+			running := read(w)
+			linkClusters(w.s)
+			_, wf := w.repo("shop")
+			says := map[string]any{"workload_kind": "Deployment", "workload": "api", "namespace": "prod"}
+			for k, v := range c.says {
+				says[k] = v
+			}
+			target := w.target(wf, "kubernetes_workload", "prod/Deployment/api", says)
+			got := DeployStatuses(w.s)[target]
+			if linked := got.State == DeployLinked && reflect.DeepEqual(got.Matches, []string{running}); linked != c.same {
+				t.Errorf("cluster read %s, workflow states %s: %s %v, want linked to what runs there: %v", how, c.name, got.State, got.Matches, c.same)
+			}
+		}
+	}
+
+	// A cluster outside any cloud is the cluster of the name its kubeconfig gives.
+	for name, want := range map[string]bool{"onprem": true, "shop": false} {
+		w := newWorld(t)
+		c := w.fact("k8s:cluster:k8s.internal.example", "k8s.cluster", "onprem", live, map[string]any{"server": "k8s.internal.example"})
+		running := w.fact("k8s:"+c+":prod/deployment/api", "k8s.workload", "api", live, map[string]any{"workload_kind": "Deployment", "namespace": "prod"})
+		w.edge(facts.EdgeRunsOn, running, c)
+		_, wf := w.repo("shop")
+		target := w.target(wf, "kubernetes_workload", "prod/Deployment/api", map[string]any{"workload_kind": "Deployment", "workload": "api", "namespace": "prod", "cluster": name, "region": "eu-west-1"})
+		if got := DeployStatuses(w.s)[target]; (got.State == DeployLinked) != want {
+			t.Errorf("a cluster named onprem, workflow states %s: %s", name, got.State)
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/brioly/brioly/pkg/components"
 	"github.com/brioly/brioly/pkg/facts"
+	"github.com/brioly/brioly/pkg/lifecycle"
 )
 
 func testSnapshot(t *testing.T) *facts.Snapshot {
@@ -565,6 +566,21 @@ func TestAClusterReadThroughItsAPIIsItsEKSCluster(t *testing.T) {
 	}
 	if platforms != 1 {
 		t.Errorf("%d platform components, want the one cluster", platforms)
+	}
+
+	// It is one cluster in the version support document too, with
+	// Amazon's dates.
+	clusters := 0
+	for _, it := range lifecycle.Find(s, now, &lifecycle.Table{}) {
+		if strings.Contains(it.What, "cluster") {
+			clusters++
+			if it.FactID != "aws:eks" {
+				t.Errorf("version support lists %+v", it)
+			}
+		}
+	}
+	if clusters != 1 {
+		t.Errorf("version support lists %d clusters, want the one", clusters)
 	}
 
 	// Another endpoint: two clusters, as before.
