@@ -211,6 +211,59 @@ func TestAWebACLJoiningItsEntryPointIsNotAChange(t *testing.T) {
 	}
 }
 
+// What the guards for facts coming into view must not hide: a relationship
+// that was read and is gone, and a component that an existing one took in,
+// in the same comparison in which another source came into view.
+func TestARealChangeBesideWhatCameIntoViewIsReported(t *testing.T) {
+	now := time.Unix(0, 0)
+	mk := func(connector, id, kind string) facts.Fact {
+		return facts.NewObserved(id, kind, id, facts.Source{Connector: connector, Scope: "1", Region: "r"}, facts.SourceRef{Type: facts.RefARN, Value: id}, now)
+	}
+	cov := func(connector, kind string) facts.Coverage {
+		return facts.Coverage{Connector: connector, Scope: "1", Region: "r", Kind: kind, Status: facts.CoverageComplete}
+	}
+	read := func(from, to string) facts.Edge {
+		return facts.NewEdge(facts.EdgeDependsOn, from, to, facts.Derivation{Type: facts.Observed}, nil)
+	}
+	comp := func(anchor string, members ...string) facts.Component {
+		return facts.Component{ID: facts.ComponentID(anchor), Anchor: anchor, Name: anchor, Role: "workload", Members: members}
+	}
+	one := func(after bool) *facts.Snapshot {
+		s := &facts.Snapshot{
+			Facts:    []facts.Fact{mk("aws", "aws:svc", "aws.ecs.service"), mk("aws", "aws:db", "aws.rds.instance"), mk("aws", "aws:lb", "aws.elbv2.load_balancer")},
+			Coverage: []facts.Coverage{cov("aws", "aws.ecs.service"), cov("aws", "aws.rds.instance"), cov("aws", "aws.elbv2.load_balancer")},
+		}
+		if after {
+			// Kubernetes was connected: a workload that depends on the same
+			// database, and an Ingress that joins the load balancer. In the
+			// same comparison the service lost its dependency and was
+			// taken into the load balancer's component.
+			s.Facts = append(s.Facts, mk("kubernetes", "k:w", "k8s.workload"), mk("kubernetes", "k:ing", "k8s.ingress"))
+			s.Coverage = append(s.Coverage, cov("kubernetes", "k8s.workload"), cov("kubernetes", "k8s.ingress"))
+			s.Edges = []facts.Edge{read("k:w", "aws:db")}
+			s.Components = []facts.Component{comp("aws:lb", "aws:lb", "aws:svc", "k:ing"), comp("aws:db", "aws:db")}
+		} else {
+			s.Edges = []facts.Edge{read("aws:svc", "aws:db")}
+			s.Components = []facts.Component{comp("aws:lb", "aws:lb"), comp("aws:svc", "aws:svc"), comp("aws:db", "aws:db")}
+		}
+		if err := s.Finalize(); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	r := Compare(one(false), one(true))
+	if _, ok := find(r, EdgeRemoved, facts.EdgeID("aws:svc", facts.EdgeDependsOn, "aws:db")); !ok {
+		t.Errorf("a dependency that was read and is gone is hidden by another source coming into view: %+v", r.Events)
+	}
+	if _, ok := find(r, ComponentRemoved, facts.ComponentID("aws:svc")); !ok {
+		t.Errorf("a component taken into one that was there is hidden by another source coming into view: %+v", r.Events)
+	}
+	r = Compare(one(true), one(false))
+	if e, ok := find(r, EdgeAdded, facts.EdgeID("aws:svc", facts.EdgeDependsOn, "aws:db")); !ok || e.Severity != Medium {
+		t.Errorf("a new dependency is hidden by another source going out of view: %+v", r.Events)
+	}
+}
+
 // A member that joined or left a component is named, not only identified.
 func TestAMemberIsNamed(t *testing.T) {
 	now := time.Unix(0, 0)

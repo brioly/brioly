@@ -398,14 +398,20 @@ func (d *differ) facts() {
 			d.emit(Event{Type: FactAdded, Severity: sev, RuleID: rule, Subject: id, Kind: f.Kind, Name: f.Name, ComponentID: d.new.owner[id]})
 			continue
 		}
-		if !d.stable(f) {
-			continue // attributes derived from an unreadable listing are unknown, not changed
-		}
+		unknown := !d.stable(f) // attributes derived from an unreadable listing are unknown, not changed
 		if d.mask.partly(f.Kind) {
 			// Some attributes are left out: the hashes cover them, so the
 			// rest is compared value by value. An attribute that moved
 			// between tiers is in neither list.
 			structural, detail := d.unmasked(f.Kind, attributeChanges(o, f)), d.unmasked(f.Kind, mapChanges("", o.Details, f.Details))
+			if len(structural)+len(detail) == 0 && (o.StructuralHash != f.StructuralHash || o.DetailHash != f.DetailHash) {
+				// Written differently only in what is left out: said
+				// wherever the fact lives, so that its history follows.
+				d.reclassified = append(d.reclassified, id)
+			}
+			if unknown {
+				continue
+			}
 			if len(structural) > 0 {
 				sev, rule := structuralSeverity(f, structural)
 				if s, r := d.publicBuckets(f); s != "" {
@@ -416,9 +422,9 @@ func (d *differ) facts() {
 			if len(detail) > 0 {
 				d.emit(Event{Type: DetailChanged, Severity: Info, RuleID: "detail", Subject: id, Kind: f.Kind, Name: f.Name, ComponentID: d.new.owner[id], Changes: detail})
 			}
-			if len(structural)+len(detail) == 0 && (o.StructuralHash != f.StructuralHash || o.DetailHash != f.DetailHash) {
-				d.reclassified = append(d.reclassified, id)
-			}
+			continue
+		}
+		if unknown {
 			continue
 		}
 		if o.StructuralHash != f.StructuralHash {
@@ -485,14 +491,21 @@ func (d *differ) wentOutOfView(id string) bool {
 	return d.mask.kind(f.Kind) || !d.new.covered(f) || !d.stable(f)
 }
 
-// replaced reports whether a relationship one snapshot has and the other
-// lacks stands, in the other, as one of the same type from the same fact
-// (or to the same fact) whose other end is a fact that came into view or
-// went out of it: a rule that linked a record to an Ingress links it to the
-// load balancer once the load balancer is read. Nothing changed.
+// replaced reports whether a relationship a rule made, which one snapshot
+// has and the other lacks, stands in the other as one a rule made too, of
+// the same type from the same fact (or to the same fact), whose other end
+// is a fact that came into view or went out of it: a rule that linked a
+// record to an Ingress links it to the load balancer once the load balancer
+// is read. Nothing changed. Only rules decide again when more is in view: a
+// relationship that was read (a dependency in a task definition) is not
+// replaced by anything, and its going is reported.
 func (d *differ) replaced(e facts.Edge, other *view, outOfView func(string) bool) bool {
+	byRule := func(x facts.Edge) bool { return strings.HasPrefix(x.Derivation.Producer, "rule:") }
+	if !byRule(e) {
+		return false
+	}
 	for _, x := range other.snap.Edges {
-		if x.Type != e.Type {
+		if x.Type != e.Type || !byRule(x) {
 			continue
 		}
 		if (x.From == e.From && x.To != e.To && outOfView(x.To)) || (x.To == e.To && x.From != e.From && outOfView(x.From)) {
@@ -548,19 +561,13 @@ func (d *differ) components() {
 	if d.mask != nil && d.mask.grouping {
 		return // components are put together differently: not compared
 	}
-	// regrouped reports whether a component of one snapshot has a member
-	// that is out of view in the other: the grouping differs because of
-	// what was read, not because of what is there.
+	// regrouped reports whether a component of one snapshot is one whose
+	// anchor is out of view in the other: it formed around what was read,
+	// not around something that was made. A component whose anchor is in
+	// both snapshots and that took another in is a merge, and is reported,
+	// whatever else came into view with it.
 	regrouped := func(c facts.Component, ok bool, outOfView func(string) bool) bool {
-		if !ok {
-			return false
-		}
-		for _, m := range c.Members {
-			if outOfView(m) {
-				return true
-			}
-		}
-		return false
+		return ok && outOfView(c.Anchor)
 	}
 	for id, c := range d.new.comps {
 		o, existed := d.old.comps[id]
