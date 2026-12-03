@@ -119,14 +119,7 @@ func Architecture(g *graph, diagram string) string {
 			}
 			b.WriteString("| Component | Role | Made of |\n|---|---|---|\n")
 			for _, c := range list {
-				var members []string
-				for _, m := range c.Members {
-					if f, ok := g.byID[m]; ok && f.ID != c.Anchor {
-						members = append(members, displayName(f))
-					}
-				}
-				fmt.Fprintf(&b, "| %s | %s | %s — %s |\n", mdEscape(c.Name), c.Role,
-					mdEscape(strings.Join(append([]string{displayName(g.byID[c.Anchor])}, members...), ", ")), evidence(g.byID[c.Anchor]))
+				fmt.Fprintf(&b, "| %s | %s | %s — %s |\n", mdEscape(c.Name), c.Role, mdEscape(madeOf(g, c)), evidence(g.byID[c.Anchor]))
 			}
 			b.WriteString("\n")
 		}
@@ -202,12 +195,12 @@ func Architecture(g *graph, diagram string) string {
 			for _, l := range g.targets(lb.ID, facts.EdgeContains) {
 				fmt.Fprintf(&b, "- Listener %s:%s, default action %s\n", strAttr(l, "protocol"), strAttr(l, "port"), code(strAttr(l, "default_action")))
 				for _, tg := range g.targets(l.ID, facts.EdgeRoutesTo) {
-					writeTargetGroup(&b, g, tg, "  - default → ")
+					writeTargetGroup(&b, g, lb, tg, "  - default → ")
 				}
 				for _, r := range byPriority(g.targets(l.ID, facts.EdgeContains)) {
 					fmt.Fprintf(&b, "  - Rule %s when %s\n", strAttr(r, "priority"), code(strings.Join(listAttr(r, "conditions"), " AND ")))
 					for _, tg := range g.targets(r.ID, facts.EdgeRoutesTo) {
-						writeTargetGroup(&b, g, tg, "    - → ")
+						writeTargetGroup(&b, g, lb, tg, "    - → ")
 					}
 				}
 			}
@@ -227,7 +220,41 @@ func Architecture(g *graph, diagram string) string {
 	return b.String()
 }
 
-func writeTargetGroup(b *strings.Builder, g *graph, tg facts.Fact, prefix string) {
+// noTargets says what is behind a target group that no fact was linked to.
+// Only instances are asked for (the collector's linkTargets), so only for
+// them is "none" something that was seen. Targets of the other types are
+// addresses or resources the scan does not read: the line says what they
+// are and that they were not read, not that there are none.
+func noTargets(g *graph, lb, tg facts.Fact) string {
+	switch strAttr(tg, "target_type") {
+	case "ip":
+		kubernetes := strAttr(lb, "k8s_ingress") != "" || strAttr(lb, "k8s_service") != ""
+		above := false
+		for _, t := range g.targets(lb.ID, facts.EdgeRoutesTo) {
+			if t.Kind == "k8s.ingress" || t.Kind == "k8s.service" {
+				kubernetes, above = true, true
+			}
+		}
+		switch {
+		case above:
+			return "IP addresses of pods (target type `ip` on a load balancer Kubernetes created), not read one by one: the Kubernetes Service above says what they are"
+		case kubernetes:
+			return "IP addresses of pods (target type `ip` on a load balancer Kubernetes created), not read one by one"
+		}
+		return "IP addresses (target type `ip`), which are not read"
+	case "lambda":
+		return "a Lambda function (target type `lambda`), which is not read from the target group"
+	case "alb":
+		return "an Application Load Balancer (target type `alb`), which is not read from the target group"
+	case "instance":
+		return "no registered instance found"
+	}
+	// A target group read by a version that did not record its type, or
+	// built by hand in a test.
+	return "no target found"
+}
+
+func writeTargetGroup(b *strings.Builder, g *graph, lb, tg facts.Fact, prefix string) {
 	var names []string
 	for _, w := range g.targets(tg.ID, facts.EdgeRoutesTo) {
 		name := displayName(w)
@@ -236,7 +263,7 @@ func writeTargetGroup(b *strings.Builder, g *graph, tg facts.Fact, prefix string
 		}
 		names = append(names, name)
 	}
-	target := "no target found"
+	target := noTargets(g, lb, tg)
 	if incomplete(g.snap, tg) {
 		// Registered targets could not be read: do not say there are none.
 		target = "targets were not read"
