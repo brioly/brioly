@@ -8,7 +8,7 @@ import (
 // RegistryVersion changes whenever the classification or a normalization
 // rule below changes. It is part of a snapshot's baseline key: snapshots
 // with different keys are not diffed against each other.
-const RegistryVersion = 15
+const RegistryVersion = 16
 
 // Kind declares, for one fact kind, which attributes exist and what a change
 // to each of them means. See docs/design/fact-schema-v1.md.
@@ -315,9 +315,15 @@ var Kinds = map[string]Kind{
 	},
 	"k8s.workload": {
 		Structural: []string{"workload_kind", "namespace", "image_repositories", "ports", "schedule"},
-		Detail:     []string{"replicas", "container_env_keys"},
-		Volatile:   []string{"image_refs"},
-		Anchor:     true,
+		// endpoint_refs and table_refs are fingerprints (facts.RefHash), never
+		// the text: of the AWS host names found in the values of the pod
+		// template's environment variables, and of the value of a variable
+		// whose name says it holds a table. They let a rule link the
+		// workload to a database, cache or table that another scan read
+		// (pkg/components, refs.go).
+		Detail:   []string{"replicas", "container_env_keys", "endpoint_refs", "table_refs"},
+		Volatile: []string{"image_refs"},
+		Anchor:   true,
 	},
 
 	// ---- Cloudflare ----

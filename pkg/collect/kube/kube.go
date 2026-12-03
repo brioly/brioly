@@ -14,12 +14,14 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/brioly/brioly/pkg/collect"
 	"github.com/brioly/brioly/pkg/facts"
+	"github.com/brioly/brioly/pkg/redact"
 )
 
 // Connector is the Source.Connector of facts read from a cluster. Facts of
@@ -355,7 +357,7 @@ func (s *scan) collectWorkloads() {
 				tmpl = w.Spec.JobTemplate.Spec.Template
 			}
 			f := s.fact(w.Metadata.Namespace, l.kind, "k8s.workload", w.Metadata.Name)
-			var images, refs, envKeys []string
+			var images, refs, envKeys, endpointRefs, tableRefs []string
 			var ports []int
 			for _, c := range tmpl.Spec.Containers {
 				repo, tag := collect.SplitImage(c.Image)
@@ -371,8 +373,20 @@ func (s *scan) collectWorkloads() {
 					if e.Value != "" {
 						// Kept in memory until linkDependencies; never stored.
 						s.env[f.ID] = append(s.env[f.ID], envValue{w.Metadata.Namespace, e.Value})
+						endpointRefs = append(endpointRefs, awsHostRefs(e.Value)...)
+						if ref, ok := tableRef(e.Name, e.Value); ok {
+							tableRefs = append(tableRefs, ref)
+						}
 					}
 				}
+			}
+			// Fingerprints only, and only when there is one: a workload
+			// that names nothing has no such attribute.
+			if len(endpointRefs) > 0 {
+				f.Attributes["endpoint_refs"] = facts.SortedStrings(endpointRefs)
+			}
+			if len(tableRefs) > 0 {
+				f.Attributes["table_refs"] = facts.SortedStrings(tableRefs)
 			}
 			sort.Ints(ports)
 			f.Attributes["workload_kind"] = l.kind
@@ -526,6 +540,62 @@ func selects(selector, labels map[string]string) bool {
 // hostName matches DNS host names inside a value such as a URL or a
 // connection string.
 var hostName = regexp.MustCompile(`[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+`)
+
+// awsHost matches the host names AWS gives its own endpoints.
+var awsHost = regexp.MustCompile(`\.amazonaws\.com(\.cn)?$`)
+
+// awsHostRefs returns the fingerprints of the AWS host names in a value,
+// such as the address of a database in a connection string. The names are
+// not kept: the scan of the AWS account keeps the address of each database
+// and cache it reads, and a rule matches the two by fingerprint
+// (pkg/components). Every AWS host name in a value gets one, also those
+// nothing will ever match (a queue's, a bucket's, one of another account);
+// host names that are not AWS's leave nothing behind.
+func awsHostRefs(value string) []string {
+	var out []string
+	for _, h := range hostName.FindAllString(strings.ToLower(value), -1) {
+		if awsHost.MatchString(h) {
+			out = append(out, facts.RefHash(h))
+		}
+	}
+	return out
+}
+
+// tableName is what a DynamoDB table can be called.
+var tableName = regexp.MustCompile(`^[A-Za-z0-9_.-]{3,255}$`)
+
+// notWord splits the name of a variable into its words.
+var notWord = regexp.MustCompile(`[^A-Z0-9]+`)
+
+// tableRef returns the fingerprint of the value of a variable whose name
+// says it holds a table (ORDERS_TABLE, DYNAMODB_TABLE_NAME: TABLE or TABLES
+// as a word of its own, not TABLEAU or STABLE) and whose value is shaped
+// like the name of one. A fingerprint of a short value can be guessed, so
+// this errs on the side of making none: a variable whose name says
+// anywhere that it is a secret or names a person is never used, nor a
+// value that masking would take for a secret.
+func tableRef(name, value string) (string, bool) {
+	n := strings.ToUpper(name)
+	words := notWord.Split(n, -1)
+	if !(slices.Contains(words, "TABLE") || slices.Contains(words, "TABLES")) || !tableName.MatchString(value) {
+		return "", false
+	}
+	for _, part := range []string{"PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "KEY", "CREDENTIAL", "PRIVATE", "AUTH", "CERT", "SIGNATURE", "SALT", "DSN"} {
+		if strings.Contains(n, part) {
+			return "", false
+		}
+	}
+	for _, word := range []string{"PASS", "PWD", "PW", "PIN", "USER", "USERNAME", "LOGIN"} {
+		if slices.Contains(words, word) {
+			return "", false
+		}
+	}
+	red, err := redact.Shared()
+	if err != nil || red.Masks(name, value) {
+		return "", false // without the masker nothing is taken on trust
+	}
+	return facts.RefHash(value), true
+}
 
 // linkDependencies turns environment variable values that name a known
 // endpoint or a Service of this cluster into depends_on edges, then forgets

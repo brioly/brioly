@@ -361,7 +361,7 @@ kubeconfig의 API 서버가 AWS 스캔이 찾은 EKS 클러스터와 같으면 �
 | Ingress | `k8s.ingress` | 클래스, 호스트, 경로 → Service, TLS 여부 |
 
 - **읽지 않는 것**: Secret, ConfigMap, 파드, 로그. 요청 자체를 보내지 않으며 예시 ClusterRole에도 권한이 없습니다.
-- **환경변수**: 파드 템플릿에는 값이 평문으로 들어 있습니다. 이름만 `container_env_keys`(detail)로 남기고, 값은 메모리에서 의존 관계를 찾는 데만 쓰고 버립니다.
+- **환경변수**: 파드 템플릿에는 값이 평문으로 들어 있습니다. 이름만 `container_env_keys`(detail)로 남기고, 값은 메모리에서 의존 관계를 찾는 데만 쓰고 버립니다. 값 대신 지문 두 가지를 남깁니다(`facts.RefHash`: SHA-256을 줄인 것, 원문은 남기지 않음). `endpoint_refs`(detail)는 값 안의 AWS 호스트 이름(`amazonaws.com`으로 끝나는 것)의 지문, `table_refs`(detail)는 이름에 `TABLE`·`TABLES`가 한 단어로 들어 있고(`TABLEAU`, `STABLE`은 아님) 이름 어디에도 secret·사용자를 뜻하는 말이 없는 변수의 값(테이블 이름 모양이고 gitleaks에 걸리지 않을 때)의 지문입니다. 클러스터와 AWS 계정을 따로 스캔해 합쳤을 때 `pkg/components`의 `refs.go`가 이 지문으로 워크로드를 잇습니다: RDS·ElastiCache의 endpoint와 같으면 `depends_on`(observed, `rule:host-match`), 읽은 DynamoDB 테이블 가운데 이름이 같은 것이 정확히 하나면 `depends_on`(inferred, `rule:table-name`). 지문은 이름을 보여 주지 않지만 secret 수준의 해시가 아닙니다: 이름을 알거나 짐작한 사람은 맞는지 확인할 수 있고, 짧은 값은 대입으로 찾을 수 있습니다. 그래서 자리로 보아 이름인 것(AWS 호스트 이름, 테이블을 가리키는 변수의 값)에만 만들고 대상을 넓히지 않습니다. `amazonaws.com` 호스트 이름은 맞출 대상이 없는 것(큐, 버킷, 다른 계정)에도 지문이 남습니다. 다이어그램에서 web ACL은 인터넷에 열린 로드 밸런서·CloudFront 배포 앞에 있을 때만 그립니다(내부 로드 밸런서와 API의 web ACL은 표에만).
 - **ID**: `k8s:<클러스터 사실 ID>:<namespace>/<kind>/<name>`. 레포 매니페스트에서 나온 같은 kind의 사실과는 `source.connector`(`kubernetes`)로 구분합니다.
 - **관계(모두 observed)**: 워크로드·Service·Ingress `runs_on` 클러스터, Service `routes_to` 워크로드(selector가 파드 라벨에 포함), Ingress `routes_to` Service, 로드 밸런서 `routes_to` Service·Ingress(status가 보고하는 DNS 이름이 AWS 수집기가 본 이름과 같을 때), 워크로드 `depends_on` 엔드포인트·Service(환경변수 값의 호스트 이름이 정확히 일치할 때).
 - **매니페스트와의 연결(inferred)**: 종류·네임스페이스·이름이 같은 매니페스트가 정확히 하나일 때 `defines` 관계로 잇고, 매니페스트는 실행 중인 워크로드의 컴포넌트에 들어갑니다. 여러 개면 잇지 않고 경고합니다.

@@ -280,3 +280,23 @@ func TestPuttingAnOldSnapshotTogetherKeepsItsClassification(t *testing.T) {
 		}
 	}
 }
+
+// The fingerprints a workload carries (facts.RefHash) are what a database
+// or a table read by another scan is matched on: masking leaves them as
+// they were sent, or the link would silently never be made.
+func TestCleanKeepsFingerprints(t *testing.T) {
+	refs := []string{facts.RefHash("orders.abc.r.rds.amazonaws.com"), facts.RefHash("sessions.xyz.cache.amazonaws.com")}
+	tables := []string{facts.RefHash("acme-carts")}
+	f := workload("k8s:prod/shop")
+	f.Details = map[string]any{"endpoint_refs": []any{refs[0], refs[1]}, "table_refs": []any{tables[0]}}
+	s := &facts.Snapshot{Facts: []facts.Fact{f}}
+	if _, err := Clean(s, nil); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(s)
+	for _, ref := range append(refs, tables...) {
+		if !strings.Contains(string(raw), ref) {
+			t.Errorf("the fingerprint %s was masked or dropped: %s", ref, raw)
+		}
+	}
+}

@@ -202,6 +202,8 @@ func (b *sceneBuilder) area(a DiagramArea, keep func(id string) bool) *sceneNode
 		box.name, box.stale = "VPC "+rawName(vpc), vpc.Stale
 	case a.ID == nodeID(vercelArea):
 		box.name = "Vercel"
+	case a.ID == nodeID(webACLArea):
+		box.name = "AWS WAF"
 	}
 	box.id = b.unique(box.id)
 	for _, dn := range a.Nodes {
@@ -233,7 +235,7 @@ func (b *sceneBuilder) areas(d *SystemDiagram, keep func(id string) bool) (edge,
 		box := b.area(a, keep)
 		switch {
 		case box == nil:
-		case a.ID == nodeID(cloudflareArea):
+		case a.ID == nodeID(cloudflareArea), a.ID == nodeID(webACLArea):
 			edge = append(edge, box)
 		case a.ID == "":
 			outside = box
@@ -428,6 +430,16 @@ func clusterScenes(g *graph, d *SystemDiagram) []*scene {
 					if dn, ok := byID[other]; ok {
 						side[other] = true
 						*list = append(*list, b.factNode(g.byID[dn.fact]))
+					}
+				}
+				// A web ACL in front of what leads into the cluster comes
+				// along, or the line from the internet, which goes
+				// through it, would end nowhere.
+				for _, l := range d.Links {
+					dn, ok := byID[l.From]
+					if ok && side[l.To] && !side[l.From] && !member[l.From] && g.byID[dn.fact].Kind == "aws.wafv2.web_acl" {
+						side[l.From] = true
+						into = append(into, b.factNode(g.byID[dn.fact]))
 					}
 				}
 				var left, right []*sceneNode
