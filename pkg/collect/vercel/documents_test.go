@@ -235,8 +235,8 @@ func TestDocuments(t *testing.T) {
 		"### Team acme-labs",
 		"| web | Next.js | 22.x | `example.com`, `web-acme.vercel.app`, `www.example.com` | `acme/web` (github), production branch `main` | Vercel Authentication for preview addresses and the generated addresses of deployments, not the production domains; off: password protection, Trusted IPs, Passport | `projects/web` |",
 		// What the API did not report is said, and is not called off.
-		"| docs | docusaurus-2 | 20.x | `docs-acme.vercel.app`, `docs.example.com` | `acme/platform` (github), production branch `main`, directory `apps/docs` | off: Vercel Authentication, password protection; not reported by the API: Trusted IPs, Passport | `projects/docs` |",
-		"| playground | vite | 22.x | `playground-acme-labs.vercel.app` | — | off: Vercel Authentication, password protection, Trusted IPs, Passport | `projects/playground` |",
+		"| docs | Docusaurus | 20.x | `docs-acme.vercel.app`, `docs.example.com` | `acme/platform` (github), production branch `main`, directory `apps/docs` | off: Vercel Authentication, password protection; not reported by the API: Trusted IPs, Passport | `projects/docs` |",
+		"| playground | Vite | 22.x | `playground-acme-labs.vercel.app` | — | off: Vercel Authentication, password protection, Trusted IPs, Passport | `projects/playground` |",
 		"\"Domains\" lists the verified domains assigned to the project for production at Vercel",
 		"| admin | — | 22.x | `admin.example.org` | `acme/tools/admin` (gitlab), production branch `release` |",
 		"redirects: `example.com -> www.example.com`",
@@ -267,7 +267,7 @@ func TestDocuments(t *testing.T) {
 	}
 
 	stack := docs[render.TechStackFile]
-	for _, want := range []string{"| Vercel | 4 |", "- Frameworks of Vercel projects: docusaurus-2, nextjs, vite\n", "- Node.js versions of Vercel projects: 20.x, 22.x\n"} {
+	for _, want := range []string{"| Vercel | 4 |", "- Frameworks of Vercel projects: Docusaurus, Next.js, Vite\n", "- Node.js versions of Vercel projects: 20.x, 22.x\n"} {
 		if !strings.Contains(stack, want) {
 			t.Errorf("tech-stack.md lacks %q", want)
 		}
