@@ -72,7 +72,7 @@ func workloadKey(f facts.Fact) string {
 }
 
 var workloadKinds = map[string]bool{
-	"aws.ecs.service": true, "aws.lambda.function": true, "aws.autoscaling.group": true,
+	"aws.ecs.service": true, "aws.ecs.scheduled_task": true, "aws.lambda.function": true, "aws.autoscaling.group": true,
 	"aws.ec2.instance": true, "k8s.workload": true,
 	"cloudflare.worker": true, "cloudflare.pages_project": true,
 	"vercel.project": true,
@@ -334,6 +334,7 @@ func Build(s *facts.Snapshot, reg *Registry) []string {
 				c.Members = append(c.Members, api)
 			}
 		}
+		c.Members = append(c.Members, ix.targets(f.ID, facts.EdgeContains, "aws.eks.fargate_profile")...)
 		for _, ng := range ix.targets(f.ID, facts.EdgeContains, "aws.eks.nodegroup") {
 			c.Members = append(c.Members, ng)
 			c.Members = append(c.Members, ix.targets(ng, facts.EdgeContains, "aws.autoscaling.group")...)

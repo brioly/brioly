@@ -104,8 +104,8 @@ var serviceNames = map[string]string{
 	"aws.rds.instance": "RDS",
 	"aws.s3.bucket":    "S3", "aws.cloudfront.distribution": "CloudFront", "aws.route53.hosted_zone": "Route 53",
 	"aws.apigateway.api": "API Gateway", "aws.sqs.queue": "SQS", "aws.sns.topic": "SNS", "aws.dynamodb.table": "DynamoDB",
-	"aws.elasticache.cache": "ElastiCache",
-	"cloudflare.zone":       "Cloudflare DNS and proxy", "cloudflare.worker": "Cloudflare Workers", "cloudflare.pages_project": "Cloudflare Pages",
+	"aws.elasticache.cache": "ElastiCache", "aws.wafv2.web_acl": "WAF",
+	"cloudflare.zone": "Cloudflare DNS and proxy", "cloudflare.worker": "Cloudflare Workers", "cloudflare.pages_project": "Cloudflare Pages",
 	"cloudflare.tunnel": "Cloudflare Tunnel", "cloudflare.load_balancer": "Cloudflare Load Balancing",
 	"vercel.project": "Vercel",
 }

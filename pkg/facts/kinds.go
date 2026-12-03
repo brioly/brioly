@@ -8,7 +8,7 @@ import (
 // RegistryVersion changes whenever the classification or a normalization
 // rule below changes. It is part of a snapshot's baseline key: snapshots
 // with different keys are not diffed against each other.
-const RegistryVersion = 14
+const RegistryVersion = 15
 
 // Kind declares, for one fact kind, which attributes exist and what a change
 // to each of them means. See docs/design/fact-schema-v1.md.
@@ -66,6 +66,11 @@ var Kinds = map[string]Kind{
 		Detail:     []string{"min_size", "max_size", "version", "release_version"},
 		Volatile:   []string{"status", "desired_size"},
 	},
+	"aws.eks.fargate_profile": {
+		// selectors: "namespace" or "namespace (label=value, ...)".
+		Structural: []string{"cluster", "selectors", "subnet_ids", "pod_execution_role"},
+		Volatile:   []string{"status"},
+	},
 	"aws.ecs.cluster": {Structural: []string{"capacity_providers"}, Volatile: []string{"status"}},
 	"aws.ecs.service": {
 		Structural: []string{"launch_type", "assign_public_ip", "subnet_ids", "security_group_ids", "load_balanced_containers", "task_definition_family"},
@@ -80,6 +85,17 @@ var Kinds = map[string]Kind{
 		Structural: []string{"network_mode", "requires_compatibilities", "containers", "task_role", "execution_role"},
 		Detail:     []string{"cpu", "memory", "container_env_keys", "container_secret_keys"},
 		Volatile:   []string{"revision", "image_refs"},
+	},
+	"aws.ecs.scheduled_task": {
+		// What starts a task on a cluster without a service: an EventBridge
+		// rule's target or an EventBridge Scheduler schedule (started_by).
+		// trigger is "schedule" or "event" (a rule's event pattern is not
+		// kept).
+		Structural: []string{"started_by", "trigger", "schedule_expression", "timezone", "state", "launch_type", "assign_public_ip",
+			"subnet_ids", "security_group_ids", "task_definition_family"},
+		Detail:   []string{"group", "platform_version", "task_count"},
+		Volatile: []string{"task_definition_revision"},
+		Anchor:   true,
 	},
 	"aws.lambda.function": {
 		Structural: []string{"runtime", "package_type", "subnet_ids", "security_group_ids", "role"},
@@ -144,6 +160,14 @@ var Kinds = map[string]Kind{
 	// allows. One fact per account, so that changing it is one change and
 	// not one per bucket. settings lists the ones that are on.
 	"aws.s3.account_public_access_block": {Structural: []string{"settings"}},
+	// A WAF (wafv2) web ACL. scope is "regional" or "cloudfront".
+	// managed_rule_groups are "vendor/name", rules "name (action)": what a
+	// rule matches is never kept. "unread" as for the kinds above.
+	"aws.wafv2.web_acl": {
+		// api_stages: the stages of REST APIs it is on, as "API ID/stage".
+		Structural: []string{"scope", "default_action", "managed_rule_groups", "managed_by_firewall_manager", "api_stages", "unread"},
+		Detail:     []string{"rules"},
+	},
 	"aws.cloudfront.distribution": {
 		// origins are host names; origin_protocols how the distribution
 		// connects to them ("s3", "https-only", "http-only", "match-viewer",

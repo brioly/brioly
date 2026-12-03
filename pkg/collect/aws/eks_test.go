@@ -2,6 +2,7 @@ package aws
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -50,6 +51,69 @@ func (fakeEKS) DescribeNodegroup(context.Context, *eks.DescribeNodegroupInput, .
 		Subnets: []string{"sub-priv"}, Version: aws.String("1.37"), ReleaseVersion: aws.String("1.37.1-20261101"), Status: ekstypes.NodegroupStatusActive,
 		ScalingConfig: &ekstypes.NodegroupScalingConfig{MinSize: aws.Int32(2), MaxSize: aws.Int32(2), DesiredSize: aws.Int32(2)},
 		Resources:     &ekstypes.NodegroupResources{AutoScalingGroups: []ekstypes.AutoScalingGroup{{Name: aws.String("ecs-asg")}}}}}, nil
+}
+
+const fpARN = "arn:aws:eks:ap-northeast-2:111122223333:fargateprofile/prod/batch/uuid"
+
+func (fakeEKS) ListFargateProfiles(context.Context, *eks.ListFargateProfilesInput, ...func(*eks.Options)) (*eks.ListFargateProfilesOutput, error) {
+	return &eks.ListFargateProfilesOutput{FargateProfileNames: []string{"batch"}}, nil
+}
+
+func (fakeEKS) DescribeFargateProfile(context.Context, *eks.DescribeFargateProfileInput, ...func(*eks.Options)) (*eks.DescribeFargateProfileOutput, error) {
+	return &eks.DescribeFargateProfileOutput{FargateProfile: &ekstypes.FargateProfile{FargateProfileArn: aws.String(fpARN), FargateProfileName: aws.String("batch"),
+		ClusterName: aws.String("prod"), Status: ekstypes.FargateProfileStatusActive, Subnets: []string{"sub-priv"},
+		PodExecutionRoleArn: aws.String("arn:aws:iam::111122223333:role/eks-fargate-pods"),
+		Selectors: []ekstypes.FargateProfileSelector{{Namespace: aws.String("batch"), Labels: map[string]string{"tier": "job", "app": "report"}},
+			{Namespace: aws.String("default")}}}}, nil
+}
+
+// An EKS client of a role made before Fargate profiles were read.
+type eksWithoutFargate struct{ fakeEKS }
+
+func (eksWithoutFargate) ListFargateProfiles(context.Context, *eks.ListFargateProfilesInput, ...func(*eks.Options)) (*eks.ListFargateProfilesOutput, error) {
+	return nil, &smithy.GenericAPIError{Code: "AccessDeniedException", Message: "not authorized"}
+}
+
+func TestFargateProfiles(t *testing.T) {
+	res := runEKS(fakeEC2{})
+	fs, es := index(res)
+	fp, ok := fs[facts.AWSID(fpARN)]
+	if !ok {
+		t.Fatal("no Fargate profile fact")
+	}
+	if u := facts.Undeclared(fp); len(u) > 0 {
+		t.Errorf("undeclared attributes %v", u)
+	}
+	if got := fmt.Sprint(fp.Attributes["selectors"]); got != "[batch (app=report, tier=job) default]" {
+		t.Errorf("selectors = %s", got)
+	}
+	if fp.Attributes["pod_execution_role"] != "eks-fargate-pods" || fp.Attributes["cluster"] != "prod" {
+		t.Errorf("attributes = %v", fp.Attributes)
+	}
+	for _, want := range []string{
+		facts.AWSID(eksARN) + " -contains-> " + fp.ID,
+		fp.ID + " -uses-> " + facts.AWSID("arn:aws:iam::111122223333:role/eks-fargate-pods"),
+	} {
+		if !es[want] {
+			t.Errorf("missing edge %s", want)
+		}
+	}
+	if c := coverageOf(res, "aws.eks.fargate_profile"); c.Status != facts.CoverageComplete {
+		t.Errorf("coverage = %+v", c)
+	}
+
+	// A role without the two new actions: only this kind is denied.
+	old := CollectRegion(context.Background(), Clients{
+		EC2: fakeEC2{}, ASG: eksASG{}, ELB: k8sELB{}, ECS: deniedECS{}, EKS: eksWithoutFargate{}, RDS: fakeRDS{}, Lambda: deniedLambda{},
+	}, Account{ID: acct, Partition: "aws"}, region, time.Unix(0, 0))
+	if len(old.Facts) != len(res.Facts)-1 {
+		t.Errorf("%d facts without the permission, want %d", len(old.Facts), len(res.Facts)-1)
+	}
+	for kind, want := range map[string]string{"aws.eks.fargate_profile": facts.CoverageDenied, "aws.eks.cluster": facts.CoverageComplete, "aws.eks.nodegroup": facts.CoverageComplete} {
+		if c := coverageOf(old, kind); c.Status != want {
+			t.Errorf("coverage of %s = %q, want %q", kind, c.Status, want)
+		}
+	}
 }
 
 type eksASG struct{ fakeASG }

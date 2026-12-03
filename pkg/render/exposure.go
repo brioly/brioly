@@ -140,6 +140,7 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 
 	// ---- What the internet can reach ----
 	var reachText strings.Builder
+	wafLow := "" // the rule is explained only where it was applied
 	for _, lb := range g.kind("aws.elbv2.load_balancer") {
 		if strAttr(lb, "scheme") != "internet-facing" {
 			continue
@@ -160,8 +161,28 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 			behind = append(behind, displayName(w))
 		}
 		sort.Strings(behind)
-		fmt.Fprintf(&reachText, "- Load balancer **%s** (%s), listening on %s, sends traffic to: %s — %s\n", displayName(lb), strAttr(lb, "type"),
-			orNone(listeners), orNone(behind), evidence(lb))
+		// A web ACL can stand in front of an application load balancer only.
+		// "None" is said, and counted, only when the web ACLs of its account
+		// and region were read in full.
+		waf := ""
+		if strAttr(lb, "type") == "application" {
+			if webACLsRead(g, lb) {
+				wafLow = "; an internet-facing application load balancer with no web ACL (WAF)"
+			}
+			var names []string
+			for _, a := range webACLs(g, lb) {
+				names = append(names, "**"+mdEscape(displayName(a))+"**")
+			}
+			switch {
+			case len(names) > 0:
+				waf = ", behind web ACL " + strings.Join(names, ", ")
+			case webACLsRead(g, lb):
+				waf = ", with no web ACL (WAF)"
+				add(levelLow, "Internet-facing application load balancer has no web ACL (WAF) in front of it", lb)
+			}
+		}
+		fmt.Fprintf(&reachText, "- Load balancer **%s** (%s), listening on %s%s, sends traffic to: %s — %s\n", displayName(lb), strAttr(lb, "type"),
+			orNone(listeners), waf, orNone(behind), evidence(lb))
 		reach(lb, "Internet-facing load balancer")
 	}
 	for _, c := range g.kind("aws.eks.cluster") {
@@ -190,6 +211,13 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 			fmt.Fprintf(&reachText, "- Tasks of ECS service **%s** get public IP addresses; what reaches them is decided by their security groups — %s\n", displayName(svc), evidence(svc))
 			add(levelLow, "ECS tasks get public IP addresses", svc)
 			reach(svc, "Tasks get public IP addresses")
+		}
+	}
+	for _, t := range g.kind("aws.ecs.scheduled_task") {
+		if strAttr(t, "assign_public_ip") == "ENABLED" {
+			fmt.Fprintf(&reachText, "- Tasks of ECS scheduled task **%s** get public IP addresses; what reaches them is decided by their security groups — %s\n", displayName(t), evidence(t))
+			add(levelLow, "ECS tasks get public IP addresses", t)
+			reach(t, "Tasks get public IP addresses")
 		}
 	}
 	for _, svc := range g.kind("k8s.service") {
@@ -338,7 +366,7 @@ func reviewExposure(g *graph, raw *facts.Snapshot) (string, *exposureReview) {
 	b.WriteString("How the level is decided:\n\n" +
 		"- **High**: a security group lets the whole internet reach every port, or a port of remote access, a database, a cache or cluster control; a database has a public address" + moreHigh + ".\n" +
 		"- **Medium**: a security group lets the whole internet reach another port that is not a web port; a Kubernetes API server answers any address; database storage is not encrypted" + cfMedium + moreMedium + ".\n" +
-		"- **Low**: web ports (80, 443) or ICMP open to the internet, which a public site needs; an open group that nothing is attached to; plain HTTP without a redirect; tasks with public addresses; NodePort Services; a database instance in one availability zone" + cfLow + moreLow + vercelLow + ".\n\n")
+		"- **Low**: web ports (80, 443) or ICMP open to the internet, which a public site needs; an open group that nothing is attached to; plain HTTP without a redirect; tasks with public addresses; NodePort Services; a database instance in one availability zone" + cfLow + moreLow + vercelLow + wafLow + ".\n\n")
 
 	b.WriteString("## What the internet can reach\n\n")
 	if reachText.Len() == 0 && cfHosts == "" {

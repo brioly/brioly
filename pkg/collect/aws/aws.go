@@ -31,15 +31,19 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/eks"
 	"github.com/aws/aws-sdk-go-v2/service/elasticache"
 	elb "github.com/aws/aws-sdk-go-v2/service/elasticloadbalancingv2"
+	"github.com/aws/aws-sdk-go-v2/service/eventbridge"
 	"github.com/aws/aws-sdk-go-v2/service/iam"
 	"github.com/aws/aws-sdk-go-v2/service/lambda"
 	"github.com/aws/aws-sdk-go-v2/service/rds"
 	"github.com/aws/aws-sdk-go-v2/service/route53"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3control"
+	"github.com/aws/aws-sdk-go-v2/service/scheduler"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
+	"github.com/aws/aws-sdk-go-v2/service/wafv2"
+	waftypes "github.com/aws/aws-sdk-go-v2/service/wafv2/types"
 	"github.com/aws/smithy-go"
 
 	"github.com/brioly/brioly/pkg/collect"
@@ -85,6 +89,30 @@ type EKSAPI interface {
 	DescribeCluster(context.Context, *eks.DescribeClusterInput, ...func(*eks.Options)) (*eks.DescribeClusterOutput, error)
 	ListNodegroups(context.Context, *eks.ListNodegroupsInput, ...func(*eks.Options)) (*eks.ListNodegroupsOutput, error)
 	DescribeNodegroup(context.Context, *eks.DescribeNodegroupInput, ...func(*eks.Options)) (*eks.DescribeNodegroupOutput, error)
+	ListFargateProfiles(context.Context, *eks.ListFargateProfilesInput, ...func(*eks.Options)) (*eks.ListFargateProfilesOutput, error)
+	DescribeFargateProfile(context.Context, *eks.DescribeFargateProfileInput, ...func(*eks.Options)) (*eks.DescribeFargateProfileOutput, error)
+}
+
+// WAFAPI is the subset of the WAF (wafv2) client used by the collector.
+type WAFAPI interface {
+	ListWebACLs(context.Context, *wafv2.ListWebACLsInput, ...func(*wafv2.Options)) (*wafv2.ListWebACLsOutput, error)
+	GetWebACL(context.Context, *wafv2.GetWebACLInput, ...func(*wafv2.Options)) (*wafv2.GetWebACLOutput, error)
+	ListResourcesForWebACL(context.Context, *wafv2.ListResourcesForWebACLInput, ...func(*wafv2.Options)) (*wafv2.ListResourcesForWebACLOutput, error)
+}
+
+// EventsAPI is the subset of the EventBridge client used by the collector:
+// the rules that start a task on an ECS cluster.
+type EventsAPI interface {
+	ListRuleNamesByTarget(context.Context, *eventbridge.ListRuleNamesByTargetInput, ...func(*eventbridge.Options)) (*eventbridge.ListRuleNamesByTargetOutput, error)
+	DescribeRule(context.Context, *eventbridge.DescribeRuleInput, ...func(*eventbridge.Options)) (*eventbridge.DescribeRuleOutput, error)
+	ListTargetsByRule(context.Context, *eventbridge.ListTargetsByRuleInput, ...func(*eventbridge.Options)) (*eventbridge.ListTargetsByRuleOutput, error)
+}
+
+// SchedulerAPI is the subset of the EventBridge Scheduler client used by
+// the collector.
+type SchedulerAPI interface {
+	ListSchedules(context.Context, *scheduler.ListSchedulesInput, ...func(*scheduler.Options)) (*scheduler.ListSchedulesOutput, error)
+	GetSchedule(context.Context, *scheduler.GetScheduleInput, ...func(*scheduler.Options)) (*scheduler.GetScheduleOutput, error)
 }
 
 // ECSAPI is the subset of the ECS client used by the collector.
@@ -216,6 +244,9 @@ type Clients struct {
 	SNS          SNSAPI
 	DynamoDB     DynamoDBAPI
 	ElastiCache  ElastiCacheAPI
+	WAF          WAFAPI       // the region's web ACLs (load balancers, REST APIs)
+	Events       EventsAPI    // with Scheduler: what starts ECS tasks on a schedule
+	Scheduler    SchedulerAPI // nil skips scheduled tasks, as a nil Events does
 }
 
 // GlobalClients groups the clients of the services that are read once per
@@ -226,6 +257,7 @@ type GlobalClients struct {
 	CloudFront CloudFrontAPI
 	Route53    Route53API
 	IAM        IAMAPI
+	WAF        WAFAPI // the web ACLs of CloudFront distributions
 }
 
 // Account identifies the scanned account.
@@ -286,6 +318,9 @@ func Collect(ctx context.Context, opts Options) (collect.Result, error) {
 			SNS:          sns.NewFromConfig(rcfg),
 			DynamoDB:     dynamodb.NewFromConfig(rcfg),
 			ElastiCache:  elasticache.NewFromConfig(rcfg),
+			WAF:          wafv2.NewFromConfig(rcfg),
+			Events:       eventbridge.NewFromConfig(rcfg),
+			Scheduler:    scheduler.NewFromConfig(rcfg),
 		}
 		r := CollectRegion(ctx, clients, acct, region, now())
 		// The collector only knows where a cluster is; the credentials to
@@ -305,8 +340,19 @@ func Collect(ctx context.Context, opts Options) (collect.Result, error) {
 		CloudFront: cloudfront.NewFromConfig(gcfg),
 		Route53:    route53.NewFromConfig(gcfg),
 		IAM:        iam.NewFromConfig(gcfg),
+		WAF:        cloudFrontWAF(gcfg, acct.Partition),
 	}, acct, now()))
 	return res, nil
+}
+
+// cloudFrontWAF is the client for the web ACLs of CloudFront distributions,
+// which WAF serves from us-east-1 in the aws partition. In the other
+// partitions it is not asked.
+func cloudFrontWAF(cfg aws.Config, partition string) WAFAPI {
+	if partition != "aws" {
+		return nil
+	}
+	return wafv2.NewFromConfig(cfg)
 }
 
 // globalRegion is the region whose endpoints serve a partition's global
@@ -329,6 +375,7 @@ func CollectGlobal(ctx context.Context, c GlobalClients, acct Account, now time.
 	s := &scan{ctx: ctx, g: c, acct: acct, now: now}
 	s.collectS3()
 	s.collectCloudFront()
+	s.collectWebACLs(s.g.WAF, waftypes.ScopeCloudfront)
 	s.collectRoute53()
 	s.collectIAMRoles()
 	return s.res
@@ -370,6 +417,7 @@ func CollectRegion(ctx context.Context, c Clients, acct Account, region string, 
 	s.collectSNS()
 	s.collectEventSources()
 	s.collectAPIGateway()
+	s.collectWebACLs(s.c.WAF, waftypes.ScopeRegional)
 	s.linkDependencies()
 	s.res.Endpoints = s.endpoints
 	return s.res
@@ -502,8 +550,11 @@ var (
 	maxQueues           = 2000
 	maxTopics           = 2000
 	maxTables           = 1000
-	maxAPIs             = 300 // REST, and HTTP and WebSocket, each
-	maxSubscriptionPage = 5   // pages of 100, per topic
+	maxAPIs             = 300   // REST, and HTTP and WebSocket, each
+	maxWebACLs          = 200   // per region, and for CloudFront
+	maxSchedules        = 20000 // listed, whatever they start
+	maxRulesPerCluster  = 500
+	maxSubscriptionPage = 5 // pages of 100, per topic
 )
 
 // errLimit is the "error" of a listing that stopped at its limit.
@@ -516,6 +567,7 @@ func errLimit(what string, limit int) error {
 var goneCodes = map[string]bool{
 	"NoSuchBucket": true, "NoSuchEntity": true, "ResourceNotFoundException": true, "NotFoundException": true,
 	"AWS.SimpleQueueService.NonExistentQueue": true, "QueueDoesNotExist": true, "NotFound": true, "NoSuchHostedZone": true,
+	"WAFNonexistentItemException": true,
 }
 
 func gone(err error) bool { return err != nil && goneCodes[errorCode(err)] }

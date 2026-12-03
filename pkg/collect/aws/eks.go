@@ -106,7 +106,7 @@ func (s *scan) collectEKS() {
 		}
 		names = append(names, out.Clusters...)
 	}
-	var nerr error
+	var nerr, ferr error
 	for _, name := range names {
 		out, e := s.c.EKS.DescribeCluster(s.ctx, &eks.DescribeClusterInput{Name: aws.String(name)})
 		if e != nil {
@@ -149,9 +149,68 @@ func (s *scan) collectEKS() {
 		if e := s.collectNodegroups(f.ID, name); e != nil {
 			nerr = e
 		}
+		if e := s.collectFargateProfiles(f.ID, name); e != nil {
+			ferr = e
+		}
 	}
 	s.cover("aws.eks.cluster", err)
 	s.coverChild("aws.eks.nodegroup", "aws.eks.cluster", err, nerr)
+	s.coverChild("aws.eks.fargate_profile", "aws.eks.cluster", err, ferr)
+}
+
+// collectFargateProfiles reads which pods of a cluster run on Fargate: each
+// profile's selectors (a namespace, and labels a pod has to carry), its
+// subnets and the role its pods are started with. Which workloads a
+// selector matches is not worked out here.
+func (s *scan) collectFargateProfiles(clusterID, cluster string) error {
+	var names []string
+	p := eks.NewListFargateProfilesPaginator(s.c.EKS, &eks.ListFargateProfilesInput{ClusterName: aws.String(cluster)})
+	for p.HasMorePages() {
+		out, err := p.NextPage(s.ctx)
+		if err != nil {
+			return err
+		}
+		names = append(names, out.FargateProfileNames...)
+	}
+	var firstError error
+	for _, name := range names {
+		out, err := s.c.EKS.DescribeFargateProfile(s.ctx, &eks.DescribeFargateProfileInput{ClusterName: aws.String(cluster), FargateProfileName: aws.String(name)})
+		if err != nil {
+			if !gone(err) {
+				firstError = firstErr(firstError, err)
+			}
+			continue
+		}
+		fp := out.FargateProfile
+		if fp == nil {
+			continue
+		}
+		f := s.fact(aws.ToString(fp.FargateProfileArn), "aws.eks.fargate_profile", name)
+		f.Attributes["cluster"] = cluster
+		selectors := []string{}
+		for _, sel := range fp.Selectors {
+			text := aws.ToString(sel.Namespace)
+			var labels []string
+			for k, v := range sel.Labels {
+				labels = append(labels, k+"="+v)
+			}
+			if len(labels) > 0 {
+				text += " (" + strings.Join(facts.SortedStrings(labels), ", ") + ")"
+			}
+			selectors = append(selectors, text)
+		}
+		f.Attributes["selectors"] = facts.SortedStrings(selectors)
+		f.Attributes["subnet_ids"] = facts.SortedStrings(fp.Subnets)
+		if r := roleName(aws.ToString(fp.PodExecutionRoleArn)); r != "" {
+			f.Attributes["pod_execution_role"] = r
+			s.usesRole(f.ID, aws.ToString(fp.PodExecutionRoleArn))
+		}
+		f.Volatile = map[string]any{"status": string(fp.Status)}
+		f.Labels = facts.Labels(fp.Tags)
+		s.add(f)
+		s.edge(facts.EdgeContains, clusterID, f.ID)
+	}
+	return firstError
 }
 
 func (s *scan) collectNodegroups(clusterID, cluster string) error {

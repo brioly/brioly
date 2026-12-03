@@ -313,6 +313,10 @@ func (s *scan) addDistribution(d cftypes.DistributionSummary) {
 	f.Attributes["viewer_protocol_policies"] = facts.SortedStrings(viewers)
 	f.Attributes["enabled"] = aws.ToBool(d.Enabled)
 	f.Attributes["web_acl"] = aws.ToString(d.WebACLId) != ""
+	// A WAF (wafv2) web ACL is named by its ARN, a WAF Classic one by an ID.
+	if acl := aws.ToString(d.WebACLId); strings.Contains(acl, ":wafv2:") {
+		s.edge(facts.EdgeUses, f.ID, facts.AWSID(acl))
+	}
 	if c := d.ViewerCertificate; c != nil {
 		f.Attributes["min_tls_version"] = string(c.MinimumProtocolVersion)
 		f.Attributes["default_certificate"] = aws.ToBool(c.CloudFrontDefaultCertificate)

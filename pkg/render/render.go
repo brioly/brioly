@@ -432,6 +432,7 @@ func clusterRead(g *graph, c facts.Fact) bool {
 
 func writeCompute(b *strings.Builder, g *graph) {
 	services, fns := g.kind("aws.ecs.service"), g.kind("aws.lambda.function")
+	scheduled := g.kind("aws.ecs.scheduled_task")
 	instances, clusters := g.kind("aws.ec2.instance"), g.kind("aws.eks.cluster")
 	var kclusters []facts.Fact
 	for _, c := range g.kind("k8s.cluster") {
@@ -446,7 +447,7 @@ func writeCompute(b *strings.Builder, g *graph) {
 		}
 	}
 	declared := declaredOnly(g)
-	if len(services)+len(fns)+len(asgs)+len(instances)+len(clusters)+len(kclusters)+len(declared) == 0 {
+	if len(services)+len(scheduled)+len(fns)+len(asgs)+len(instances)+len(clusters)+len(kclusters)+len(declared) == 0 {
 		return
 	}
 	b.WriteString("## Compute\n\n")
@@ -467,6 +468,13 @@ func writeCompute(b *strings.Builder, g *graph) {
 				}
 				fmt.Fprintf(b, "  - Node group **%s**: %s–%s × %s (%s, %s) — %s\n", displayName(ng), strAttr(ng, "min_size"), strAttr(ng, "max_size"),
 					strings.Join(listAttr(ng, "instance_types"), "/"), strAttr(ng, "capacity_type"), strAttr(ng, "ami_type"), evidence(ng))
+			}
+			for _, fp := range g.targets(c.ID, facts.EdgeContains) {
+				if fp.Kind != "aws.eks.fargate_profile" {
+					continue
+				}
+				fmt.Fprintf(b, "  - Fargate profile **%s**: runs the pods of %s on Fargate, without nodes — %s\n", displayName(fp),
+					dash(codeList(listAttr(fp, "selectors"))), evidence(fp))
 			}
 		}
 		b.WriteString("\n")
@@ -534,6 +542,7 @@ func writeCompute(b *strings.Builder, g *graph) {
 		}
 		b.WriteString("\n")
 	}
+	writeScheduledTasks(b, g, scheduled)
 	if len(fns) > 0 {
 		b.WriteString("### Lambda functions\n\n| Function | Runtime | Memory (MB) | In VPC | Source |\n|---|---|---|---|---|\n")
 		for _, f := range fns {
@@ -832,4 +841,53 @@ func writeNotes(b *strings.Builder, s *facts.Snapshot) {
 	}
 	sort.Strings(lines)
 	b.WriteString("### Notes from the team\n\n" + strings.Join(lines, "\n") + "\n\n")
+}
+
+// writeScheduledTasks lists what starts ECS tasks without a service: the
+// rules and schedules that name a cluster and a task definition. The tasks
+// themselves are not read.
+func writeScheduledTasks(b *strings.Builder, g *graph, tasks []facts.Fact) {
+	if len(tasks) == 0 {
+		return
+	}
+	b.WriteString("### ECS scheduled tasks\n\n" +
+		"Tasks that an EventBridge rule (on the default event bus) or an EventBridge Scheduler schedule starts on a cluster, without a service. Tasks started by hand or by other code are not read, nor rules on other event buses.\n\n" +
+		"| Task | Cluster | Runs | Started by | Launch | Containers | Source |\n|---|---|---|---|---|---|---|\n")
+	for _, t := range tasks {
+		cluster := ""
+		for _, c := range g.sources(t.ID, facts.EdgeContains) {
+			if c.Kind == "aws.ecs.cluster" {
+				cluster = displayName(c)
+			}
+		}
+		runs := "on an event (the pattern is not kept)"
+		if e := strAttr(t, "schedule_expression"); e != "" {
+			runs = code(Escape(e))
+			if tz := strAttr(t, "timezone"); tz != "" {
+				runs += " " + mdEscape(tz)
+			}
+		}
+		if st := strAttr(t, "state"); st != "" && !strings.HasPrefix(st, "ENABLED") {
+			runs += " (" + strings.ToLower(st) + ")"
+		}
+		by := "EventBridge rule"
+		if strAttr(t, "started_by") == "eventbridge_scheduler" {
+			by = "EventBridge Scheduler"
+		}
+		containers := []string{}
+		read := false
+		for _, td := range g.targets(t.ID, facts.EdgeUses) {
+			if td.Kind == "aws.ecs.task_definition" {
+				read = true
+				containers = append(containers, containerList(td)...)
+			}
+		}
+		what := strings.Join(containers, "; ")
+		if !read {
+			what = "task definition " + strAttr(t, "task_definition_family") + " (not read)"
+		}
+		fmt.Fprintf(b, "| %s | %s | %s | %s | %s | %s | %s |\n", mdEscape(displayName(t)), mdEscape(cluster), runs, by, dash(strAttr(t, "launch_type")),
+			mdEscape(what), evidence(t))
+	}
+	b.WriteString("\n")
 }
