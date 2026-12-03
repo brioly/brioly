@@ -159,7 +159,7 @@ func TestComponentsDiffAndReplayEndToEnd(t *testing.T) {
 	}
 	cli("generate", "-c", cfg, "--history", hist)
 	arch, _ := os.ReadFile(filepath.Join(dir, "brioly-docs", "architecture.md"))
-	for _, want := range []string{"| Web app | code_only | app,", "- **Web app**: Deployed by hand on Fridays."} {
+	for _, want := range []string{"| Web app | code_only | app; Dockerfile Dockerfile; framework Next.js", "- **Web app**: Deployed by hand on Fridays."} {
 		if !strings.Contains(string(arch), want) {
 			t.Errorf("architecture.md lacks %q:\n%s", want, arch)
 		}
