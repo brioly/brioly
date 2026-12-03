@@ -266,6 +266,7 @@ type ChangeEvent struct {
 | `edge_added` / `edge_removed` | 관계 변화 (예: 새 의존 관계) |
 | `component_added` / `component_removed` / `membership_changed` | 컴포넌트 수준 변화 |
 | `coverage_changed` | 읽을 수 없게 된 영역이 생김 (권한 문제 알림) |
+| `coverage_restored` | 읽지 못하던 영역이 다시 다 읽힘 (`info`. 이것이 없으면 변경 목록에서 "읽지 못하게 됨"만 보이고 복구는 보이지 않음) |
 | `annotation_stale` | 3절 |
 
 **severity는 결정적 규칙으로 정합니다.** LLM은 이벤트를 요약할 뿐, 중요도를 정하지 않습니다. 초기 규칙:
@@ -285,7 +286,7 @@ type ChangeEvent struct {
 | detail 변경 | info |
 
 **이벤트를 만들지 않는 경우**
-- 사실이 속한 계정·리전(또는 레포)의 수집 상태가 두 스냅샷에서 다르거나 한쪽이라도 `error`/`partial`인 경우의 추가·속성 변경·관계·멤버 변경. 조회가 하루 실패했다가 복구되면 값과 관계가 사라졌다 나타나기 때문입니다. 수집 상태 변화 자체는 `coverage_changed`로 알립니다. 양쪽에서 똑같이 `denied`인 영역은 안정된 것으로 봅니다.
+- 사실이 속한 계정·리전(또는 레포)의 수집 상태가 두 스냅샷에서 다르거나 한쪽이라도 `error`/`partial`인 경우의 추가·속성 변경·관계·멤버 변경. 조회가 하루 실패했다가 복구되면 값과 관계가 사라졌다 나타나기 때문입니다. 수집 상태 변화 자체는 `coverage_changed`(읽지 못하게 됨)와 `coverage_restored`(다시 읽힘)로 알립니다. 양쪽에서 똑같이 `denied`인 영역은 안정된 것으로 봅니다.
 - 새 워크로드의 `component_added`(앵커의 `fact_added`와 중복)와 클러스터 인스턴스의 증감(`info`)
 - 재기준 회차(5절)
 - 레지스트리의 `ignore`에 해당하는 리소스
