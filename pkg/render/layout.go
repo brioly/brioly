@@ -31,10 +31,12 @@ import (
 //     character cells that fits the box in a monospace font (wide
 //     characters count as two); the whole text is in Name and Kind.
 //   - A line leaves the right side of its source and enters the left side
-//     of its target, with one bend next to the target; a target to the
-//     left is entered from its right, and one above or below in the same
-//     column is reached by a loop on the right. Lines are drawn under
-//     resource boxes.
+//     of its target; a target to the left is entered from its right, and
+//     one above or below in the same column is reached by a loop on the
+//     right. No stretch of a line passes under a resource box when one of
+//     the shapes route knows avoids it, and the shape with the fewest
+//     bends that does is taken (route lists them). The internet's middle
+//     is level with the first row of resource boxes.
 //
 // A new resource takes the next cell of its grid in fact ID order: the
 // resources after it in that grid move one cell, and nothing else moves
@@ -112,17 +114,20 @@ type LayoutClass struct {
 
 // Sizes, in the picture's own units (CSS pixels at 100%).
 const (
-	nodeW, nodeH  = 190, 52
-	noteH         = 14
-	boxPad        = 12
-	boxHeader     = 28
-	gridGapX      = 18
-	gridGapY      = 10
-	partGap       = 48
-	areaGap       = 24
-	columnGap     = 64
-	margin        = 16
-	internetSize  = 64
+	nodeW, nodeH = 190, 52
+	noteH        = 14
+	boxPad       = 12
+	boxHeader    = 28
+	gridGapX     = 18
+	gridGapY     = 10
+	partGap      = 48
+	areaGap      = 24
+	columnGap    = 64
+	margin       = 16
+	internetSize = 64
+	// The internet's middle is level with the middle of the first row of
+	// resource boxes, so a line to something in that row is straight.
+	internetY     = margin + boxHeader + nodeH/2 - internetSize/2
 	labelCells    = 24 // at 11px monospace, 6.6px a cell, inside nodeW less 14px each side
 	subCells      = 26 // at 10px monospace, 6px a cell
 	titleCellSize = 7
@@ -555,12 +560,27 @@ func without(n *sceneNode, hidden map[string]bool) *sceneNode {
 }
 
 // route gives a line its points, from fixed sides of the two boxes: out of
-// the right side of the source, one bend next to the target, into its left
-// side. A target to the left is entered from its right side, and one above
-// or below is reached around the right. When the level stretch would pass
-// under a resource box it is moved into the gap just above the source's
-// row, or else just below it; when neither is free it stays where it was,
-// under the boxes. leaves are the resource boxes of the picture.
+// the right side of the source and into the left side of the target. A
+// target to the left is entered from its right side, and one above or
+// below is reached around the right.
+//
+// No stretch of a line, level or upright, may pass under a resource box
+// other than the two it joins. The shapes below are tried in this order
+// and the first that passes under nothing is taken, so a line has the
+// fewest bends its surroundings allow:
+//
+//  1. straight, when the two are level;
+//  2. one upright stretch next to the target (lines into one target meet
+//     there);
+//  3. one upright stretch next to the source (the gap after the source's
+//     column is free when a box stands between that column and the
+//     target's upright);
+//  4. along the gap above or below the source's row, then as 2;
+//  5. next to the source, then along the gap above or below the target's
+//     row, then as 2.
+//
+// When none is free the line is drawn as 2, under the boxes. leaves are
+// the resource boxes of the picture.
 func route(src, dst LayoutBox, leaves rows) [][2]int {
 	at := func(b LayoutBox) int {
 		if b.Container {
@@ -571,6 +591,7 @@ func route(src, dst LayoutBox, leaves rows) [][2]int {
 	sy, ty := at(src), at(dst)
 	var sx, tx, bx int
 	side := 1 // the side of the source the line leaves from: right
+	around := false
 	switch {
 	case dst.X >= src.X+src.W: // to the right
 		sx, tx = src.X+src.W, dst.X
@@ -584,26 +605,45 @@ func route(src, dst LayoutBox, leaves rows) [][2]int {
 		}
 	default: // above or below: around the right side
 		sx, tx = src.X+src.W, dst.X+dst.W
-		bx = max(sx, tx) + bend
+		bx, around = max(sx, tx)+bend, true
 	}
-	if sy == ty && bx >= min(sx, tx) && bx <= max(sx, tx) {
-		if !blocked(sx, tx, sy, src, dst, leaves) {
-			return [][2]int{{sx, sy}, {tx, ty}}
+	free := func(p [][2]int) bool {
+		for i := 1; i < len(p); i++ {
+			a, b := p[i-1], p[i]
+			if a[1] == b[1] && blocked(a[0], b[0], a[1], src, dst, leaves) || a[0] == b[0] && blockedUp(a[0], a[1], b[1], src, dst, leaves) {
+				return false
+			}
 		}
-	} else if !blocked(sx, bx, sy, src, dst, leaves) {
-		return [][2]int{{sx, sy}, {bx, sy}, {bx, ty}, {tx, ty}}
+		return true
 	}
-	// Around: a step out of the source, along a gap, then as before.
+	near := [][2]int{{sx, sy}, {bx, sy}, {bx, ty}, {tx, ty}}
+	var shapes [][][2]int
+	if sy == ty && !around {
+		shapes = append(shapes, [][2]int{{sx, sy}, {tx, ty}})
+	} else {
+		shapes = append(shapes, near)
+	}
 	step := sx + side*stub
-	for _, lane := range []int{src.Y - gridGapY/2, src.Y + src.H + gridGapY/2} {
-		if !src.Container && !blocked(step, bx, lane, src, dst, leaves) {
-			return [][2]int{{sx, sy}, {step, sy}, {step, lane}, {bx, lane}, {bx, ty}, {tx, ty}}
+	between := (tx-step)*side > 0 // the step out of the source is short of the target
+	if !around && between && sy != ty {
+		shapes = append(shapes, [][2]int{{sx, sy}, {step, sy}, {step, ty}, {tx, ty}})
+	}
+	if !src.Container {
+		for _, lane := range []int{src.Y - gridGapY/2, src.Y + src.H + gridGapY/2} {
+			shapes = append(shapes, [][2]int{{sx, sy}, {step, sy}, {step, lane}, {bx, lane}, {bx, ty}, {tx, ty}})
 		}
 	}
-	if sy == ty {
-		return [][2]int{{sx, sy}, {tx, ty}}
+	if !dst.Container && !around && between {
+		for _, lane := range []int{dst.Y - gridGapY/2, dst.Y + dst.H + gridGapY/2} {
+			shapes = append(shapes, [][2]int{{sx, sy}, {step, sy}, {step, lane}, {bx, lane}, {bx, ty}, {tx, ty}})
+		}
 	}
-	return [][2]int{{sx, sy}, {bx, sy}, {bx, ty}, {tx, ty}}
+	for _, p := range shapes {
+		if free(p) {
+			return p
+		}
+	}
+	return shapes[0]
 }
 
 // rows indexes the resource boxes of a picture by the bands of rowBand
@@ -632,6 +672,22 @@ func blocked(x1, x2, y int, src, dst LayoutBox, leaves rows) bool {
 	for _, b := range leaves[y/rowBand] {
 		if b.ID != src.ID && b.ID != dst.ID && y > b.Y && y < b.Y+b.H && x1 < b.X+b.W && x2 > b.X {
 			return true
+		}
+	}
+	return false
+}
+
+// blockedUp reports whether an upright stretch at x between two y passes
+// through a resource box other than the two the line joins.
+func blockedUp(x, y1, y2 int, src, dst LayoutBox, leaves rows) bool {
+	if y1 > y2 {
+		y1, y2 = y2, y1
+	}
+	for band := y1 / rowBand; band <= y2/rowBand; band++ {
+		for _, b := range leaves[band] {
+			if b.ID != src.ID && b.ID != dst.ID && x > b.X && x < b.X+b.W && y1 < b.Y+b.H && y2 > b.Y {
+				return true
+			}
 		}
 	}
 	return false
@@ -752,7 +808,7 @@ func (sc *scene) layout(open []string, hide []string) *DiagramLayout {
 	// Boxes: sized from the inside out, then placed from the top left.
 	x := margin
 	if internet {
-		out.Boxes = append(out.Boxes, LayoutBox{ID: "internet", Type: "internet", X: x, Y: margin + boxHeader, W: internetSize, H: internetSize, Label: "Internet", Name: "Internet"})
+		out.Boxes = append(out.Boxes, LayoutBox{ID: "internet", Type: "internet", X: x, Y: internetY, W: internetSize, H: internetSize, Label: "Internet", Name: "Internet"})
 		x += internetSize + columnGap
 	}
 	height := 0
@@ -769,7 +825,7 @@ func (sc *scene) layout(open []string, hide []string) *DiagramLayout {
 		height = max(height, y-areaGap)
 	}
 	if internet {
-		height = max(height, margin+boxHeader+internetSize)
+		height = max(height, internetY+internetSize)
 	}
 	out.Width, out.Height = x-columnGap+margin, height+margin
 	// Open is what did open: a box refused for the size of the picture is
