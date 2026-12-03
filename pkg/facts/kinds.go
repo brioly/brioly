@@ -9,7 +9,7 @@ import (
 // rule below changes. It is part of a snapshot's baseline key: snapshots
 // with different keys are compared only in what RegistryChanges says the
 // versions between them left alone, and not at all when it does not say.
-const RegistryVersion = 18
+const RegistryVersion = 19
 
 // RegistryChange says what one registry version changed in how facts are
 // read, written or put together. Two snapshots on either side of the
@@ -45,6 +45,7 @@ type RegistryChange struct {
 // not recorded) cannot be compared across.
 var RegistryChanges = map[int]RegistryChange{
 	18: {Note: "which entry point a web ACL belongs to (it is now part of the load balancer or distribution it stands in front of)", Members: []string{"aws.wafv2.web_acl"}},
+	19: {Note: "what a Vercel project reaches (the addresses in its plain-text environment variables are now matched to what was read)", Attributes: []string{"vercel.project.endpoint_refs"}, Producers: []string{"rule:project-endpoint"}},
 }
 
 // firstRecordedVersion is the first registry version that has to say what
@@ -459,7 +460,12 @@ var Kinds = map[string]Kind{
 		// that is set for none of these is in none of the lists. When the
 		// answer gives a variable's targets in a form that cannot be read,
 		// unread says that the targets of some variables are not known.
-		Detail: []string{"unverified_domains", "function_regions", "env_keys", "preview_env_keys", "development_env_keys", "custom_env_keys"},
+		//
+		// endpoint_refs are fingerprints (facts.RefHash), never values: of
+		// the host names of the addresses in the variables Vercel stores as
+		// plain text. The value of an encrypted or sensitive variable is
+		// never looked at.
+		Detail: []string{"unverified_domains", "function_regions", "env_keys", "preview_env_keys", "development_env_keys", "custom_env_keys", "endpoint_refs"},
 		Anchor: true,
 	},
 }

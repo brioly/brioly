@@ -152,8 +152,8 @@ func TestCollect(t *testing.T) {
 		"deployment_protection": {"vercel_authentication:prod_deployment_urls_and_all_previews", "password:off", "trusted_ips:off", "passport:off"},
 		"function_regions":      {"icn1"},
 		// Names only, by the target they are set for.
-		"env_keys":             {"DATABASE_URL", "NEXT_PUBLIC_API_URL", "STRIPE_SECRET_KEY"},
-		"preview_env_keys":     {"DATABASE_URL", "NEXT_PUBLIC_API_URL", "VERCEL_URL"},
+		"env_keys":             {"DATABASE_URL", "LEGACY_BACKEND", "MOTD", "NEXT_PUBLIC_API_URL", "RELEASE", "STRIPE_SECRET_KEY", "UPSTREAMS", "WEBHOOK_SECRET_URL"},
+		"preview_env_keys":     {"ASSET_HOST", "DATABASE_URL", "NEXT_PUBLIC_API_URL", "VERCEL_URL"},
 		"development_env_keys": {"DEBUG", "NEXT_PUBLIC_API_URL"},
 		"custom_env_keys":      {"STAGING_ONLY"},
 	} {
@@ -306,6 +306,73 @@ func TestSecretValuesAreNeverKept(t *testing.T) {
 		}
 		if len(res.Facts) == 0 {
 			t.Errorf("%s: nothing was collected, so the check proves nothing", name)
+		}
+	}
+}
+
+// Of the variables Vercel stores as plain text, the host names of the
+// addresses in their values leave a fingerprint, and nothing else does: not
+// an IP address, not a host name in a sentence, not a version number, not a
+// variable whose name says it is a secret, and no variable of another type.
+func TestHostNamesInPlainVariablesLeaveAFingerprint(t *testing.T) {
+	res := collectFrom(t, &fake{})
+	var web facts.Fact
+	for _, f := range res.Facts {
+		if f.Kind == vercel.KindProject && f.Name == "web" {
+			web = f
+		}
+	}
+	want := facts.SortedStrings([]string{facts.RefHash("api.example.com"), facts.RefHash("internal.example.net"), facts.RefHash("cdn.example.com")})
+	if got := web.Attributes["endpoint_refs"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("endpoint_refs of web = %v, want the fingerprints of the three host names %v", got, want)
+	}
+	for _, f := range res.Facts {
+		if f.Kind == vercel.KindProject && f.Name != "web" {
+			// Read and none: an empty list, which is not "not read".
+			if refs, ok := f.Attributes["endpoint_refs"].([]string); f.Attributes["env_keys"] != nil && (!ok || len(refs) != 0) {
+				t.Errorf("%s has endpoint_refs %v without a plain-text variable that holds an address", f.Name, f.Attributes["endpoint_refs"])
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, value string
+		want        int
+	}{
+		{"SOME_URL", "https://api.example.com", 1},
+		{"BACKEND", "https://api.example.com/v1", 1}, // an address with a scheme, whatever the name
+		{"SOME_URL", "postgres://db.example.com:5432/app", 1},
+		{"SOME_URL", "https://a.example.com,https://b.example.com", 2},
+		{"API_HOST", "api.example.com", 1},
+		{"CDN_DOMAIN", "api.example.com:8443/v1", 1},
+		// A value with a dot in it is not a host name because it could be.
+		{"BACKEND", "api.example.com", 0},
+		{"APP_VERSION", "v1.2.beta", 0},
+		{"FEATURE", "checkout.enabled", 0},
+		{"STRIPE", "sk.live.abcdef123456abcdef", 0},
+		// A user, a password or a mail address is never for a fingerprint.
+		{"SOME_URL", "postgres://u:p@db.example.com:5432/app", 0},
+		{"SOME_URL", "postgres://app.user:pa/ss@db.example.com/app", 0},
+		{"SUPPORT_URL", "jane.doe@corp-example.com", 0},
+		{"DB_PASS", "hunter.two", 0},
+		{"BASIC_PWD_HOST", "my.pw", 0},
+		{"DB_USER_URL", "john.smith", 0},
+		{"ADMIN_LOGIN_HOST", "john.smith", 0},
+		{"SUPPORT_EMAIL_DOMAIN", "corp-example.com", 0},
+		{"API_KEY_URL", "https://api.example.com", 0},
+		{"AUTH_URL", "https://api.example.com", 0},
+		{"SENTRY_DSN", "https://api.example.com", 0},
+		{"ACCESS_TOKEN_URL", "https://api.example.com", 0},
+		// Not names of hosts.
+		{"SOME_URL", "localhost:3000", 0},
+		{"SOME_URL", "http://localhost:3000", 0},
+		{"SOME_URL", "http://192.0.2.10/x", 0},
+		{"SOME_URL", "true", 0},
+		{"SOME_URL", "1.2.3", 0},
+		{"SOME_URL", "hello world example.com", 0},
+		{"SOME_URL", "", 0},
+	} {
+		if got := len(vercel.HostRefs(c.name, c.value)); got != c.want {
+			t.Errorf("hostRefs(%s=%q) makes %d fingerprints, want %d", c.name, c.value, got, c.want)
 		}
 	}
 }

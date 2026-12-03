@@ -57,7 +57,7 @@ func Rule(producer string) bool {
 	switch producer {
 	case ProducerNameMatch, ProducerK8sServiceTag, ProducerK8sManifestMatch,
 		ProducerHostMatch, ProducerIngressHost, ProducerServiceName, ProducerProjectDomain,
-		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath, ProducerGitLink, ProducerTableName:
+		ProducerDeployTarget, ProducerDeployManifest, ProducerImagePush, ProducerDeployPath, ProducerGitLink, ProducerTableName, ProducerProjectEndpoint:
 		return true
 	}
 	return false

@@ -493,7 +493,7 @@ func TestGuideExplainsEveryInferringRule(t *testing.T) {
 	}
 	// The rules are found in the source, so that a new one fails here
 	// until it is explained or listed as never inferring.
-	neverInferred := map[string]bool{components.ProducerHostMatch: true, components.ProducerDeployManifest: true, components.ProducerGitLink: true}
+	neverInferred := map[string]bool{components.ProducerHostMatch: true, components.ProducerDeployManifest: true, components.ProducerGitLink: true, components.ProducerProjectEndpoint: true}
 	files, err := filepath.Glob("../components/*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no source files of package components: %v", err)

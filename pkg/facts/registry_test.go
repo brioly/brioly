@@ -21,7 +21,7 @@ import (
 //
 // A collector or a rule that writes the same attributes differently
 // changes no digest: the first two steps apply to it all the same.
-const registryDigest = "b7c2d84806c5517e"
+const registryDigest = "13b689bc9734a589"
 
 func TestARegistryChangeIsDeclared(t *testing.T) {
 	raw, err := json.Marshal(Kinds)
